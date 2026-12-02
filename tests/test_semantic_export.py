@@ -6,7 +6,8 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from openpyxl import load_workbook, Workbook
+from openpyxl import load_workbook
+from openpyxl.styles import PatternFill
 import server
 
 PERIOD={'d1':'2026-10-18','d2':'2026-11-16'}
@@ -30,7 +31,11 @@ class SemanticExportTest(unittest.TestCase):
         for marketplace,label,count in [('Ozon','Ozon',70),('Wildberries','WB',150)]:
             with self.subTest(marketplace=marketplace):
                 _,_,sheet=self.workbook(marketplace)
-                self.assertEqual(sheet.max_column,10)
+                self.assertEqual(sheet.max_column,11)
+                self.assertEqual(sheet['K1'].value,'коммент/требуется уточнение')
+                self.assertIsNone(sheet['K2'].value)
+                self.assertFalse(sheet['K2'].protection.locked)
+                self.assertTrue(sheet['K2'].alignment.wrap_text)
                 self.assertEqual(sheet['E1'].value,f'Частота {label} ключа к добавлению')
                 self.assertEqual(sheet['E2'].value,count)
                 self.assertEqual(sheet['B2'].value,RANK['query']);self.assertEqual(sheet['C2'].value,12.5)
@@ -41,6 +46,8 @@ class SemanticExportTest(unittest.TestCase):
                     for cell in row:
                         self.assertTrue(all(getattr(cell.border,edge).style=='thin' for edge in ('left','right','top','bottom')))
                 self.assertTrue(sheet['F2'].alignment.wrap_text)
+                self.assertTrue(sheet.protection.sheet)
+                self.assertFalse(sheet.protection.formatCells)
                 self.assertFalse(sheet.protection.formatColumns);self.assertFalse(sheet.protection.formatRows)
                 self.assertTrue(sheet['F2'].protection.locked);self.assertFalse(sheet['G2'].protection.locked)
                 self.assertGreater(sheet.row_dimensions[1].height,50)
@@ -59,13 +66,22 @@ class SemanticExportTest(unittest.TestCase):
                 buffer=io.BytesIO();book.save(buffer);raw=buffer.getvalue()
             expected=load_workbook(io.BytesIO(raw));target=expected[sheet.title]
             target['G2']='Нет';target['J2']='Нет'
-            # Resizing is allowed and does not invalidate returned agreements.
+            target['B2'].fill=PatternFill('solid',fgColor='FFFF00')
+            if not legacy:
+                target['K2']='Уточнить назначение'
             target.column_dimensions['F'].width=90;target.row_dimensions[2].height=150
             buffer=io.BytesIO();expected.save(buffer)
             file={'body':raw,'kind':'semantic','sha256':hashlib.sha256(raw).hexdigest()}
             preview=server.workflow_import_preview(None,file,BATCH,{'cards':CARDS},base64.b64encode(buffer.getvalue()).decode())
             self.assertEqual(preview['cards']['1001']['final']['selected'],[])
             self.assertEqual(preview['cards']['1001']['final']['removal'],[])
+            self.assertEqual(preview['changeCount'],2 if legacy else 3)
+            if legacy:
+                target['K2']='Изменение защищённого обоснования'
+                buffer=io.BytesIO();expected.save(buffer)
+                with self.assertRaisesRegex(ValueError,'scope_mismatch'):
+                    server.workflow_import_preview(None,file,BATCH,{'cards':CARDS},base64.b64encode(buffer.getvalue()).decode())
+                target['K2']=ADD['relevanceReason']
             target['C2']=999;buffer=io.BytesIO();expected.save(buffer)
             with self.assertRaisesRegex(ValueError,'scope_mismatch'):
                 server.workflow_import_preview(None,file,BATCH,{'cards':CARDS},base64.b64encode(buffer.getvalue()).decode())

@@ -198,17 +198,22 @@ class ContentWorkflowTest(unittest.TestCase):
         book=load_workbook(io.BytesIO(original['body']))
         sheet=book[book['_OptiCards'].cell(2,1).value]
         self.assertEqual(sheet['E2'].value,100)
-        self.assertEqual(sheet.max_column,10)
+        self.assertEqual(sheet.max_column,11)
         self.assertEqual(sheet['F2'].value,SELECTED['relevanceReason'])
         sheet['G2']='Нет'
+        sheet['K2']='Уточнить состав'
         raw=io.BytesIO();book.save(raw)
         payload={'fileId':file_id,'body':base64.b64encode(raw.getvalue()).decode()}
         preview=server.workflow_approve_file(self.portal,payload,self.users['account'],True,True)
-        self.assertEqual(preview['changeCount'],1)
+        self.assertEqual(preview['changeCount'],2)
+        self.assertEqual(preview['changes'][-1]['after'],'Уточнить состав')
         result=server.workflow_approve_file(self.portal,{**payload,'previewHash':preview['hash']},self.users['account'],True)
         accepted=json.loads(self.file(result['fileId'])['snapshot_json'])
         self.assertEqual(accepted['cards']['1001']['final']['selected'],[])
         self.assertEqual(self.batch()['status'],'approved')
+        with server.connect_db() as db:
+            returned=db.execute('SELECT body FROM workflow_returns WHERE source_file_id=?',(file_id,)).fetchone()[0]
+        self.assertEqual(returned,raw.getvalue())
 
     def test_import_rejects_other_task_file_formulas_and_stale_manifest(self):
         from openpyxl import load_workbook
@@ -225,12 +230,12 @@ class ContentWorkflowTest(unittest.TestCase):
         _,batch,file_id=self.reviewed_semantic()
         previous=self.file(file_id)
         with server.connect_db() as db:
-            snapshot=json.loads(previous['snapshot_json']);snapshot['layoutVersion']=2
+            snapshot=json.loads(previous['snapshot_json']);snapshot['layoutVersion']=3
             db.execute('UPDATE workflow_files SET snapshot_json=? WHERE id=?',(json.dumps(snapshot),file_id))
         exported=server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['account'])
         self.assertNotEqual(exported['fileIds'],[file_id]);current=self.file(exported['fileIds'][0])
         self.assertEqual(current['version'],previous['version']+1)
-        self.assertEqual(json.loads(current['snapshot_json'])['layoutVersion'],3)
+        self.assertEqual(json.loads(current['snapshot_json'])['layoutVersion'],4)
         self.assertEqual(self.file(file_id)['body'],previous['body'])
         self.assertEqual(server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['account']),exported)
 

@@ -24554,6 +24554,8 @@ def public_portal_payload(portal_id, name, marketplace, mode, scope, team, snaps
 WORKFLOW_FIELDS = {'optimized_product_title': ['title'], 'optimized_characteristics': ['characteristics'],
                    'optimized_description': ['description'], 'content': ['title', 'characteristics', 'description']}
 WORKFLOW_SEMANTIC = {'semantic_core_collection', 'semantic'}
+WORKFLOW_SEMANTIC_LAYOUT_VERSION = 4
+WORKFLOW_SEMANTIC_COMMENT_HEADER = 'коммент/требуется уточнение'
 WORKFLOW_SMTP = 'client-workflow-smtp'
 WORKFLOW_WORKERS = {}
 WORKFLOW_WORKERS_LOCK = threading.Lock()
@@ -25624,6 +25626,7 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
   guide.append(['Чтение','Текст переносится по ширине ячейки. Ширину столбцов и высоту строк можно менять.'])
   if kind=='semantic':
     guide.append(['Цвета','Синий — действующие ключи и позиции; зелёный — добавление; розовый — удаление.'])
+    guide.append([WORKFLOW_SEMANTIC_COMMENT_HEADER,'Запишите замечание или вопрос в строке с нужным ключом. Для выделения ячеек используйте заливку.'])
     guide.append(['Обоснование','Объяснение и цитата «В карточке» сохранены из сервиса.'])
     guide.append(['Позиции','Пустые колонки означают, что позиции не получены или не найдены за период. Позиции другого товара или периода не подставляются.'])
   manifest = book.create_sheet('_OptiCards')
@@ -25637,12 +25640,24 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
       final = item['final'];selected,current,removed = workflow_semantic_lists(final)
       core=final.get('semanticCore') or {};ranked=semantic_export_ranking_rows(core)
       marketplace=batch.get('marketplace') or core.get('marketplace') or item['card'].get('marketplace') or 'Wildberries'
-      sheet.append(['Ключи в карточке (действующие)','Ранжируемые ключи','Позиция ранжируемого ключа','Ключ к добавлению',f"Частота {'Ozon' if marketplace=='Ozon' else 'WB'} ключа к добавлению",'Обоснование добавления','Согласование добавления','Ключ к удалению из карточки','Причина удаления','Согласование удаления'])
+      sheet.append([
+        'Ключи в карточке (действующие)', 'Ранжируемые ключи', 'Позиция ранжируемого ключа',
+        'Ключ к добавлению', f"Частота {'Ozon' if marketplace=='Ozon' else 'WB'} ключа к добавлению",
+        'Обоснование добавления', 'Согласование добавления',
+        'Ключ к удалению из карточки', 'Причина удаления', 'Согласование удаления',
+        WORKFLOW_SEMANTIC_COMMENT_HEADER,
+      ])
       for pos in range(max(len(current),len(ranked),len(selected),len(removed),1)):
         c=current[pos] if pos<len(current) else {};r=ranked[pos] if pos<len(ranked) else {}
         add=selected[pos] if pos<len(selected) else {};remove=removed[pos] if pos<len(removed) else {}
-        rows.append([c.get('query',''),r.get('query',''),r.get('position',''),add.get('query',''),add.get('ozonCount' if marketplace=='Ozon' else 'wbCount','') if add else '',semantic_addition_explanation(add,core),'Да' if add else '',remove.get('query',''),remove.get('removalReason') or remove.get('reason') or '','Да' if remove else ''])
-      editable={7,10}
+        rows.append([
+          c.get('query',''), r.get('query',''), r.get('position',''),
+          add.get('query',''), add.get('ozonCount' if marketplace=='Ozon' else 'wbCount',''),
+          semantic_addition_explanation(add,core), 'Да' if add else '',
+          remove.get('query',''), remove.get('removalReason') or remove.get('reason') or '',
+          'Да' if remove else '', '',
+        ])
+      editable={7,10,11}
     else:
       sheet.append(['Карточка','Раздел','Поле','Было','Предложено','Согласовано'])
       content=item['content'];original=item['card']
@@ -25665,14 +25680,16 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
           cell.font=Font(color='FFFFFF',bold=True);cell.fill=PatternFill('solid',fgColor='5144AA')
           if kind=='semantic':
             cell.font=Font(name='Calibri',size=11,color='293449',bold=True)
-            cell.fill=PatternFill('solid',fgColor='E3EBF5' if cell.column<=3 else 'E2F0E9' if cell.column<=7 else 'F8E8E3')
+            color='E2F0E9' if 4<=cell.column<=7 else 'F8E8E3' if 8<=cell.column<=10 else 'E3EBF5'
+            cell.fill=PatternFill('solid',fgColor=color)
         elif cell.column in editable:
           cell.fill=PatternFill('solid',fgColor='EDF6EA');cell.protection=Protection(locked=False)
     from openpyxl.utils import get_column_letter
     for column in range(1,sheet.max_column+1): sheet.column_dimensions[get_column_letter(column)].width=34 if column not in (3,5,6,7,10) else 20
     if kind=='semantic':
       import textwrap
-      widths=[42,42,22,42,24,64,22,42,54,22]
+      widths=[42,42,22,42,24,64,22,42,54,22,44]
+      sheet.protection.formatCells=False
       for column,width in enumerate(widths,1):sheet.column_dimensions[get_column_letter(column)].width=width
       sheet.row_dimensions[1].height=84
       for row in sheet.iter_rows(min_row=2):
@@ -25706,7 +25723,7 @@ def workflow_make_file(db, batch, kind, snapshots, user, status='review'):
   marketplace=db.execute('SELECT marketplace FROM portals WHERE id=?',(batch['portal_id'],)).fetchone()[0]
   body=workflow_workbook(file_id,{**batch,'marketplace':marketplace},kind,version,snapshots)
   name={'semantic':'СЯ','main':'Наименования-характеристики','description':'Описания'}[kind]+'_'+batch['id'][:8]+'_v'+str(version)+'.xlsx'
-  snapshot={'generation':batch['generation'],'cards':snapshots,'layoutVersion':3 if kind=='semantic' else 2}
+  snapshot={'generation':batch['generation'],'cards':snapshots,'layoutVersion':WORKFLOW_SEMANTIC_LAYOUT_VERSION if kind=='semantic' else 2}
   db.execute('INSERT INTO workflow_files(id,portal_id,period_id,batch_id,kind,version,status,name,sha256,body,snapshot_json,created_by,approved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
              (file_id,batch['portal_id'],batch['period_id'],batch['id'],kind,version,status,name,hashlib.sha256(body).hexdigest(),body,semantic_json(snapshot),user_login_value(user),utc_now().isoformat() if status=='approved' else None))
   workflow_event(db,batch['portal_id'],user,'file_created',batch['period_id'],batch['id'],fileId=file_id,kind=kind,version=version)
@@ -25725,7 +25742,10 @@ def workflow_export_files(portal, payload, user):
     snapshots={r['card_key']:{'card':json.loads(r['snapshot_json']),**({'final':json.loads(r['final_json'])} if batch['kind']=='semantic' else {'content':json.loads(r['result_json'])})} for r in rows}
     ids=[]
     for kind in kinds:
-      existing=db.execute('SELECT id FROM workflow_files WHERE batch_id=? AND kind=? AND json_extract(snapshot_json,\'$.generation\')=?'+(" AND json_extract(snapshot_json,'$.layoutVersion')=3" if kind=='semantic' else '')+' ORDER BY version DESC LIMIT 1',(batch['id'],kind,batch['generation'])).fetchone()
+      existing=db.execute("""SELECT id FROM workflow_files WHERE batch_id=? AND kind=?
+        AND json_extract(snapshot_json,'$.generation')=?
+        AND (kind<>'semantic' OR json_extract(snapshot_json,'$.layoutVersion')=?)
+        ORDER BY version DESC LIMIT 1""",(batch['id'],kind,batch['generation'],WORKFLOW_SEMANTIC_LAYOUT_VERSION)).fetchone()
       if existing:
         ids.append(existing[0])
       else:
@@ -25778,10 +25798,13 @@ def workflow_import_preview(db, file, batch, snapshot, encoded):
     if sheet.max_row!=expected.max_row or sheet.max_column!=expected.max_column: raise workflow_error('workflow_file_scope_mismatch')
     selected,current,removed=workflow_semantic_lists(cards[key].get('final') or {})
     accepted_add={};accepted_remove={}
+    editable={7,10} if file['kind']=='semantic' else {5,6}
+    if file['kind']=='semantic' and expected.max_column>=11 and expected['K1'].value==WORKFLOW_SEMANTIC_COMMENT_HEADER:
+      editable.add(11)
     for row in range(1,expected.max_row+1):
       for col in range(1,expected.max_column+1):
         value=sheet.cell(row,col).value;before=expected.cell(row,col).value
-        mutable=row>1 and col in ({7,10} if file['kind']=='semantic' else {5,6})
+        mutable=row>1 and col in editable
         if sheet.cell(row,col).data_type=='f': raise workflow_error('workflow_formulas_forbidden')
         if value!=before and not mutable: raise workflow_error('workflow_file_scope_mismatch')
         if mutable and value!=before: changes.append({'cardKey':key,'row':row,'column':col,'before':audit_str(before,7000),'after':audit_str(value,7000)})

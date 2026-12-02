@@ -1,11 +1,12 @@
 export const semanticExportColors = ['E3EBF5', 'E2F0E9', 'F8E8E3'];
-export const semanticExportWidths = [42, 42, 22, 42, 24, 64, 22, 42, 54, 22];
+export const semanticExportWidths = [42, 42, 22, 42, 24, 64, 22, 42, 54, 22, 44];
+export const semanticApprovalCommentHeader = 'коммент/требуется уточнение';
 
 export function semanticExportHeaders(marketplace) {
   return ['Ключи в карточке (действующие)', 'Ранжируемые ключи', 'Позиция ранжируемого ключа',
     'Ключ к добавлению', `Частота ${marketplace === 'Ozon' ? 'Ozon' : 'WB'} ключа к добавлению`,
     'Обоснование добавления', 'Согласование добавления', 'Ключ к удалению из карточки',
-    'Причина удаления', 'Согласование удаления'];
+    'Причина удаления', 'Согласование удаления', semanticApprovalCommentHeader];
 }
 
 export function semanticAdditionExplanation(row) {
@@ -16,7 +17,8 @@ export function semanticAdditionExplanation(row) {
 
 export function semanticExportRows(current, ranked, selected, removed, marketplace, appendRows = 0) {
   const empty = () => ({value: '', style: 11});
-  const rows = [semanticExportHeaders(marketplace).map((value, index) => ({value, style: index < 3 ? 6 : index < 7 ? 7 : 8}))];
+  const headerStyles = [6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 6];
+  const rows = [semanticExportHeaders(marketplace).map((value, index) => ({value, style: headerStyles[index]}))];
   const count = Math.max(current.length, ranked.length, selected.length, removed.length, 1) + appendRows;
   for (let i = 0; i < count; i++) {
     const add = selected[i], remove = removed[i], rank = ranked[i];
@@ -30,6 +32,7 @@ export function semanticExportRows(current, ranked, selected, removed, marketpla
       remove?.query ? {value: remove.query, style: 10} : empty(),
       {value: remove?.removalReason || remove?.reason || '', style: 11},
       {value: remove?.query ? 'Да' : '', style: 9},
+      empty(),
     ]);
   }
   return rows;

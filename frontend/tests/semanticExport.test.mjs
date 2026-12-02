@@ -6,10 +6,12 @@ test('each marketplace exports one frequency, three solid header blocks and the 
   const add={query:'Ключ',wbCount:150,ozonCount:70,relevanceReason:'Назначение подтверждено.',relevanceEvidence:[{quote:'Для наружных работ.'}]};
   for(const [market,count] of [['Ozon',70],['Wildberries',150]]){
     const rows=semanticExportRows([],[],[add],[],market);
-    assert.equal(semanticExportHeaders(market).length,10);
+    assert.equal(semanticExportHeaders(market).length,11);
+    assert.equal(rows[0][10].value,'коммент/требуется уточнение');
+    assert.deepEqual(rows[1][10],{value:'',style:11});
     assert.equal(rows[1][4].value,count);
     assert.equal(rows[1][5].value,'Назначение подтверждено.\nВ карточке: «Для наружных работ.»');
-    assert.deepEqual(rows[0].map(c=>c.style),[6,6,6,7,7,7,7,8,8,8]);
+    assert.deepEqual(rows[0].map(c=>c.style),[6,6,6,7,7,7,7,8,8,8,6]);
     assert.equal(rows[1][6].style,9);assert.equal(rows[1][9].style,9);
   }
   assert.equal(semanticExportRows([],[],[{...add,ozonCount:0}],[],'Ozon')[1][4].value,'');

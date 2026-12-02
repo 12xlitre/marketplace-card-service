@@ -14,7 +14,7 @@ import { ozonWorkflowReviewStatus } from "./workflowPresentation";
 import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState } from "./semanticRelevance";
 import { readBrowserValue, writeBrowserValue } from "./browserStorage";
 import { cardDescriptionText } from "./cardDescription";
-import {semanticExportRows, semanticExportWidths, semanticExportRowHeight, ozonFinalExportCore} from './semanticExport';
+import {semanticExportRows, semanticExportWidths, semanticExportRowHeight, semanticApprovalCommentHeader, ozonFinalExportCore} from './semanticExport';
 import {
   Archive,
   AlertTriangle,
@@ -480,7 +480,10 @@ function sheetXml(sheet) {
   const dataValidations = (sheet.dataValidations || []).length
     ? `<dataValidations count="${sheet.dataValidations.length}">${sheet.dataValidations.map((item) => `<dataValidation type="${item.type || "list"}" allowBlank="${item.allowBlank === false ? 0 : 1}" showErrorMessage="1" sqref="${xmlEscape(item.range)}"><formula1>${xmlEscape(item.formula1 || "")}</formula1></dataValidation>`).join("")}</dataValidations>`
     : "";
-  const sheetProtection = sheet.protected ? '<sheetProtection sheet="1" objects="1" scenarios="1" insertRows="0" formatColumns="0" formatRows="0"/>' : "";
+  const cellFormatting = sheet.allowCellFormatting ? ' formatCells="0"' : "";
+  const sheetProtection = sheet.protected
+    ? `<sheetProtection sheet="1" objects="1" scenarios="1" insertRows="0" formatColumns="0" formatRows="0"${cellFormatting}/>`
+    : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sheetViews}<cols>${columns}</cols><sheetData>${sheetRows}</sheetData>${sheetProtection}${autoFilter}${dataValidations}</worksheet>`;
 }
@@ -3612,6 +3615,7 @@ function buildSemanticCoreExportSheet(name, core, selectedRows, removalRows = []
     rowHeights: rows.map((row, index) => index ? semanticExportRowHeight(row, semanticExportWidths) : 84),
     showGridLines: false,
     protected: true,
+    allowCellFormatting: true,
     dataValidations: tableRowCount ? [{
       type: "list",
       range: `G2:G${agreementEndRow}`,
@@ -3641,12 +3645,13 @@ function buildSemanticCoreInstructionSheet(card = null) {
       ["Позиция ранжируемого ключа", "Позиция карточки по ранжируемому запросу за период MPStats."],
       ["Ключ к добавлению", "Новый запрос из MPStats, которого нет среди действующих ключей карточки и ранжируемых запросов."],
       [`Частота ${isOzon ? 'Ozon' : 'WB'} ключа к добавлению`, `Прямая частотность ${isOzon ? 'Ozon' : 'WB'} по запросу из MPStats. Частота другой площадки и кластера не подставляется.`],
-      ["Согласование добавления", "Поменяйте только этот столбец: Да - ключ согласован, Нет - ключ не нужно добавлять. По умолчанию для всех ключей к добавлению стоит Да."],
+      ["Согласование добавления", "Да — ключ согласован, Нет — ключ не нужно добавлять. По умолчанию для всех ключей к добавлению стоит Да."],
       ["Обоснование добавления", "Объяснение из сервиса и подтверждающая цитата «В карточке». Спорные запросы включаются только после решения специалиста."],
       ["Ключ к удалению из карточки", "Действующий ключ или ранжирующийся запрос, который специалист предлагает исключить перед переоптимизацией."],
       ["Причина удаления", "Почему ключ не нужен: нерелевантный, спорный, мешает позиционированию или больше не должен участвовать в переоптимизации."],
       ["Согласование удаления", `Да - после согласования специалист вручную удаляет ключ в SEO карточки ${isOzon ? "Ozon" : "WB"} и переоптимизирует текст без него. Нет - ключ оставить.`],
-      ["Защита", "Заполненные данные защищены от редактирования. Меняйте Да/Нет в столбцах согласования. Ширину столбцов и высоту строк можно менять; перенос текста включён. Дополнительные ключи можно дописать в пустые строки блоков добавления или удаления."],
+      [semanticApprovalCommentHeader, "Запишите замечание или вопрос в строке с нужным ключом. Для выделения ячеек используйте заливку."],
+      ["Защита", "Заполненные ключи защищены от редактирования. Можно менять ширину столбцов и высоту строк. Дополнительные ключи можно дописать в пустые строки блоков добавления или удаления."],
     ].map((row,index)=>row.map(value=>({value,style:index?4:6})));
   const widths=[34,100];
   return {name:'Инструкция',widths,rows,showGridLines:false,freezeRows:1,autoFilter:false,
