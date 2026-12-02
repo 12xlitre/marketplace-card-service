@@ -2,6 +2,9 @@ import json
 import unittest
 import threading
 import time
+from contextlib import redirect_stderr
+from http.client import IncompleteRead
+from io import BytesIO, StringIO
 from unittest.mock import patch
 from urllib import error
 
@@ -33,6 +36,76 @@ class SemanticRecoveryTest(unittest.TestCase):
             self.assertEqual((done['status'], done['completed']), ('ready', 65))
             self.assertEqual([len(call.args[1]) for call in model.call_args_list], [16, 16, 1])
             self.assertTrue(all(int(row['query'].rsplit(' ', 1)[1]) >= 32 for call in model.call_args_list for row in call.args[1]))
+
+    def test_gateway_outage_resumes_from_saved_progress_after_delayed_retry(self):
+        log = StringIO()
+        with patch.object(server, 'OPTICARDS_LLM_PROVIDER', 'openai'), \
+             patch.object(server.time, 'time', return_value=1796229000.0) as clock, \
+             patch.object(server, 'fetch_mpstats_semantic_expansion', side_effect=AssertionError('source is already saved')):
+            job = self.create(result=jobs.source(65))
+            job_id = job['jobId']
+            self.worker.step(job_id)
+            with server.connect_db() as db:
+                saved_source = db.execute('SELECT source_json FROM semantic_jobs WHERE id=?', (job_id,)).fetchone()[0]
+            errors = [error.HTTPError('https://model.invalid/private-path', 524, 'internal-reason', headers,
+                                      BytesIO(b'private-provider-body'))
+                      for headers in ({}, {'Retry-After': '125'}, {})]
+            with patch.object(server, 'semantic_classify_query_batch', side_effect=errors) as model, redirect_stderr(log):
+                for delay in (5, 125, 60):
+                    started = clock.return_value
+                    self.worker.step(job_id)
+                    value = server.semantic_get_job(job_id, self.wb, jobs.USER)
+                    self.assertEqual((value['status'], value['completed']), ('classifying', 32))
+                    with server.connect_db() as db:
+                        scheduled_at, source_json = db.execute(
+                            'SELECT scheduled_at,source_json FROM semantic_jobs WHERE id=?', (job_id,)).fetchone()
+                        self.assertEqual(scheduled_at, started + delay)
+                        self.assertEqual(source_json, saved_source)
+                        self.assertEqual(server.semantic_due_jobs(db, scheduled_at - 1), [])
+                        self.assertEqual([row['id'] for row in server.semantic_due_jobs(db, scheduled_at)], [job_id])
+                    clock.return_value = scheduled_at
+                    self.worker = server.SemanticJobWorker(self.path)
+                self.assertEqual([len(call.args[1]) for call in model.call_args_list], [32, 32, 32])
+            with patch.object(server, 'semantic_classify_query_batch', side_effect=jobs.classify) as model:
+                done = self.finish(job)
+            self.assertEqual((done['status'], done['completed'], done['autoSaved']), ('ready', 65, True))
+            self.assertEqual([len(call.args[1]) for call in model.call_args_list], [32, 1])
+            self.assertTrue(all(int(row['query'].rsplit(' ', 1)[1]) >= 32 for call in model.call_args_list for row in call.args[1]))
+        self.assertIn('httpStatus=524', log.getvalue())
+        for secret in ('private-path', 'internal-reason', 'private-provider-body'):
+            self.assertNotIn(secret, log.getvalue())
+
+    def test_transport_retry_budget_is_bounded_across_different_transient_errors(self):
+        job = self.create(result=jobs.source(2))
+        failures = [error.HTTPError('https://model.invalid', 408, 'request timeout', {}, None),
+                    error.HTTPError('https://model.invalid', 503, 'unavailable', {}, None),
+                    error.URLError(ConnectionResetError()), IncompleteRead(b'partial'), ConnectionResetError()]
+        with patch.object(server.time, 'time', return_value=1796229000.0) as clock, \
+             patch.object(server, 'semantic_classify_query_batch', side_effect=failures) as model:
+            for delay in (5, 10, 60, 180):
+                self.worker.step(job['jobId'])
+                with server.connect_db() as db:
+                    status, scheduled_at = db.execute('SELECT status,scheduled_at FROM semantic_jobs WHERE id=?',
+                                                      (job['jobId'],)).fetchone()
+                self.assertEqual((status, scheduled_at), ('classifying', clock.return_value + delay))
+                clock.return_value = scheduled_at
+            done = self.finish(job)
+        self.assertEqual([len(call.args[1]) for call in model.call_args_list], [2] * 5)
+        self.assertEqual((done['status'], done['error'], done['completed']), ('failed', 'semantic_model_unavailable', 0))
+        self.assertIsNone(server.get_card_draft(self.wb, '1001', jobs.USER))
+
+    def test_model_http_400_is_terminal_and_logs_only_safe_diagnostics(self):
+        job = self.create(result=jobs.source(1))
+        log = StringIO()
+        exc = error.HTTPError('https://model.invalid/private-path', 400, 'internal-reason', {},
+                              BytesIO(b'private-provider-body'))
+        with patch.object(server, 'semantic_classify_query_batch', side_effect=exc) as model, redirect_stderr(log):
+            done = self.finish(job)
+        model.assert_called_once()
+        self.assertEqual((done['status'], done['error']), ('failed', 'semantic_model_request_rejected'))
+        self.assertIn('httpStatus=400', log.getvalue())
+        for secret in ('private-path', 'internal-reason', 'private-provider-body'):
+            self.assertNotIn(secret, log.getvalue())
 
     def test_gigachat_compact_transport_starts_with_sixty_four_without_changing_cache_revision(self):
         with patch.object(server, 'OPTICARDS_LLM_PROVIDER', 'gigachat'):

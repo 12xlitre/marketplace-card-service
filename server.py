@@ -18911,6 +18911,14 @@ class SemanticJobCancelled(Exception):
   pass
 
 
+def semantic_model_error_log(exc):
+  if isinstance(exc, urlerror.HTTPError):
+    return f' httpStatus={exc.code}'
+  if isinstance(exc, urlerror.URLError):
+    return f' cause={type(exc.reason).__name__}'
+  return ''
+
+
 class SemanticJobWorker:
   def __init__(self, path):
     self.path = Path(path).resolve()
@@ -18948,12 +18956,18 @@ class SemanticJobWorker:
     if not batch or self.stop.is_set():
       return False
     if isinstance(exc, urlerror.HTTPError):
-      retryable = exc.code in (429, 500, 502, 503, 504)
+      transport_failure = exc.code == 408 or (500 <= exc.code <= 599 and exc.code not in (501, 505, 511))
+      retryable = transport_failure or exc.code == 429
+    elif isinstance(exc, urlerror.URLError):
+      transport_failure = not isinstance(exc.reason, ssl.SSLCertVerificationError)
+      retryable = transport_failure
     else:
-      retryable = isinstance(exc, (TimeoutError, ConnectionError, urlerror.URLError, json.JSONDecodeError)) or (
+      transport_failure = isinstance(exc, (ConnectionError, http.client.IncompleteRead))
+      retryable = transport_failure or isinstance(exc, (TimeoutError, json.JSONDecodeError)) or (
         isinstance(exc, ValueError) and str(exc) in ('semantic_relevance_incomplete', 'semantic_relevance_invalid_response'))
     if not retryable:
       return False
+    delays = (5, 10, 60, 180) if transport_failure else (5, 10)
     key = hashlib.sha256(audit_normalized(batch[0]['query']).encode()).hexdigest()
     with semantic_job_connection(self.path) as db:
       db.execute('BEGIN IMMEDIATE')
@@ -18964,19 +18978,20 @@ class SemanticJobWorker:
       provider = json.loads(current['provider_json'])
       state = provider.get('classifier') or {}
       failures = state.get('failures', 0) if state.get('batchKey') == key else 0
-      if failures >= 2:
+      if failures >= len(delays):
         return False
-      size = max(1, len(batch) // 2)
+      size = len(batch) if transport_failure else max(1, len(batch) // 2)
       provider['classifier'] = {'batchSize': size, 'batchKey': key, 'failures': failures + 1}
       if OPTICARDS_LLM_PROVIDER == 'gigachat':
         provider['classifier']['transport'] = SEMANTIC_COMPACT_TRANSPORT
       retry_after = parse_retry_after(exc.headers.get('Retry-After')) if isinstance(exc, urlerror.HTTPError) and exc.headers else None
-      delay = max(5 * 2 ** failures, retry_after or 0)
+      delay = max(delays[failures], retry_after or 0)
+      now = time.time()
       db.execute("UPDATE semantic_jobs SET provider_json=?,run_token='',scheduled_at=?,updated_at=? WHERE id=? AND run_token=? AND status='classifying'",
-                 (semantic_json(provider), time.time() + delay, time.time(), job['id'], token))
+                 (semantic_json(provider), now + delay, now, job['id'], token))
     code = str(exc) if isinstance(exc, ValueError) and str(exc) in ('semantic_relevance_incomplete', 'semantic_relevance_invalid_response') else type(exc).__name__
     print('semantic-job=' + job['id'] + ' retry kind=' + type(exc).__name__ + ' code=' + code + ' batch=' + str(len(batch)) +
-          ' nextBatch=' + str(size) + ' attempt=' + str(failures + 1), file=sys.stderr)
+          ' nextBatch=' + str(size) + ' attempt=' + str(failures + 1) + semantic_model_error_log(exc), file=sys.stderr)
     return True
 
   def step(self, job_id):
@@ -19138,10 +19153,16 @@ class SemanticJobWorker:
       if isinstance(exc,MpstatsApiError):
         code=semantic_mpstats_error(exc.status)
       elif isinstance(exc,urlerror.HTTPError):
-        code='semantic_model_rate_limited' if exc.code==429 else 'semantic_model_access_denied' if exc.code in (401,403) else 'semantic_model_unavailable'
+        code = 'semantic_model_unavailable'
+        if exc.code == 429:
+          code = 'semantic_model_rate_limited'
+        elif exc.code in (401, 403):
+          code = 'semantic_model_access_denied'
+        elif 400 <= exc.code < 500 and exc.code != 408:
+          code = 'semantic_model_request_rejected'
       elif isinstance(exc,TimeoutError):
         code='semantic_model_timeout'
-      elif isinstance(exc,(urlerror.URLError,ConnectionError)):
+      elif isinstance(exc,(urlerror.URLError,ConnectionError,http.client.IncompleteRead)):
         code='semantic_model_unavailable'
       elif isinstance(exc,json.JSONDecodeError):
         code='semantic_relevance_invalid_response'
@@ -19150,7 +19171,8 @@ class SemanticJobWorker:
         provider = json.loads(state['provider_json']) if state else {}
       if provider.get('creating') and not provider.get('reportHash'):
         code = 'semantic_report_creation_unknown'
-      print('semantic-job=' + job_id + ' failed kind=' + type(exc).__name__ + ' code=' + code, file=sys.stderr)
+      print('semantic-job=' + job_id + ' failed kind=' + type(exc).__name__ + ' code=' + code +
+            semantic_model_error_log(exc), file=sys.stderr)
       with semantic_job_connection(self.path) as db:
         finished = locals().get('result')
         changed=db.execute("UPDATE semantic_jobs SET status='failed',error=?,result_json=COALESCE(?,result_json),run_token='',updated_at=? WHERE id=? AND run_token=? AND status IN ('collecting','classifying','saving')", (code, semantic_json(finished) if isinstance(finished, dict) else None, time.time(), job_id, token)).rowcount
