@@ -458,9 +458,10 @@ class ContentWorkflowTest(unittest.TestCase):
             # A second writer can acquire the database: no network under the review transaction.
             with server.connect_db() as db:db.execute('BEGIN IMMEDIATE');db.rollback()
             return {'source':'mpstats','period':period,'keywords':[{'query':'ранжируется','avgPos':8.5}]}
-        with patch.object(server,'fetch_mpstats_keywords_core',side_effect=server.MpstatsApiError(429,'private provider message')):
-            with self.assertRaisesRegex(ValueError,'^semantic_source_rate_limited$'):
-                server.workflow_review_card(self.ozon,{'batchId':batch['id'],'cardKey':'1001'},self.users['tech'])
+        for status, code in [(429,'semantic_source_rate_limited'), (422,'semantic_source_request_rejected')]:
+            with self.subTest(http_status=status), patch.object(server,'fetch_mpstats_keywords_core',side_effect=server.MpstatsApiError(status,'private provider message')):
+                with self.assertRaisesRegex(ValueError,'^'+code+'$'):
+                    server.workflow_review_card(self.ozon,{'batchId':batch['id'],'cardKey':'1001'},self.users['tech'])
         with server.connect_db() as db:self.assertIsNone(db.execute('SELECT final_json FROM workflow_cards WHERE batch_id=?',(batch['id'],)).fetchone()[0])
         with patch.object(server,'fetch_mpstats_keywords_core',side_effect=ranks) as source,patch.object(server,'semantic_classify_query_batch') as classifier:
             for _ in range(2):server.workflow_review_card(self.ozon,{'batchId':batch['id'],'cardKey':'1001'},self.users['tech'])

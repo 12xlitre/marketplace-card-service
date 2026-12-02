@@ -18510,6 +18510,32 @@ SEMANTIC_JOB_WORKERS_LOCK = threading.Lock()
 SEMANTIC_CLASSIFIER_REVISION = 'compact-evidence-v2'
 
 
+def semantic_mpstats_error(status):
+  return {
+    401: 'semantic_source_access_denied',
+    403: 'semantic_source_access_denied',
+    422: 'semantic_source_request_rejected',
+    429: 'semantic_source_rate_limited',
+  }.get(status, 'semantic_source_unavailable')
+
+
+def semantic_due_jobs(db, now):
+  return db.execute("""
+    WITH active AS (
+      SELECT id, portal_id, user_login, facts_hash, model_key, scheduled_at, created_at,
+             (source_json IS NULL OR source_json='') AS needs_source,
+             (COALESCE(json_extract(provider_json, '$.reportHash'), '') <> ''
+              OR COALESCE(json_extract(provider_json, '$.creating'), 0) = 1) AS report_started
+      FROM semantic_jobs WHERE status IN ('queued','collecting','classifying','saving')
+    )
+    SELECT id, portal_id, user_login, facts_hash, model_key, needs_source
+    FROM active WHERE scheduled_at <= ? AND (
+      NOT needs_source OR report_started OR NOT EXISTS (SELECT 1 FROM active WHERE needs_source AND report_started)
+    )
+    ORDER BY scheduled_at, created_at LIMIT 64
+  """, (now,)).fetchall()
+
+
 def semantic_json(value):
   return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
@@ -18765,6 +18791,7 @@ def semantic_job_action(job_id, portal_id, user, action, workflow_batch=None):
       if provider.get('creating') and not provider.get('reportHash'):
         raise ValueError('semantic_report_creation_unknown')
       provider['pollAttempts'] = 0
+      provider.pop('reportCreationRetried', None)
       if provider.get('classifier'):
         provider['classifier'] = {key: provider['classifier'][key] for key in ('batchSize', 'transport') if key in provider['classifier']}
       db.execute("UPDATE semantic_jobs SET status='queued',error='',run_token='',provider_json=?,scheduled_at=?,updated_at=? WHERE id=?", (semantic_json(provider), time.time(), time.time(), job_id))
@@ -18897,6 +18924,25 @@ class SemanticJobWorker:
                            (semantic_json(state), time.time(), job['id'], token)).rowcount
     if not changed or self.stop.is_set():
       raise SemanticJobCancelled()
+
+  def retry_report_rejection(self, job, token):
+    if self.stop.is_set():
+      return False
+    with semantic_job_connection(self.path) as db:
+      db.execute('BEGIN IMMEDIATE')
+      current = db.execute("""SELECT provider_json FROM semantic_jobs
+        WHERE id=? AND run_token=? AND status='collecting' AND (source_json IS NULL OR source_json='')""",
+        (job['id'], token)).fetchone()
+      if not current:
+        return False
+      state = json.loads(current['provider_json'])
+      if state.get('creating') or state.get('reportHash') or state.get('reportCreationRetried'):
+        return False
+      state['reportCreationRetried'] = True
+      now = time.time()
+      db.execute("""UPDATE semantic_jobs SET status='queued', run_token='', provider_json=?, scheduled_at=?, updated_at=?
+        WHERE id=? AND run_token=?""", (semantic_json(state), now + 30, now, job['id'], token))
+    return True
 
   def retry_classification(self, job, token, batch, exc):
     if not batch or self.stop.is_set():
@@ -19079,6 +19125,8 @@ class SemanticJobWorker:
     except Exception as exc:
       if self.retry_classification(job, token, batch, exc):
         return
+      if isinstance(exc, MpstatsApiError) and exc.status == 422 and self.retry_report_rejection(job, token):
+        return
       if isinstance(exc, MpstatsApiError) and exc.status == HTTPStatus.ACCEPTED:
         with semantic_job_connection(self.path) as db:
           db.execute("UPDATE semantic_jobs SET status='collecting',run_token='',scheduled_at=?,updated_at=? WHERE id=? AND run_token=? AND status='collecting'", (time.time()+5, time.time(), job_id, token))
@@ -19088,7 +19136,7 @@ class SemanticJobWorker:
                  'semantic_relevance_incomplete', 'semantic_relevance_invalid_response', 'semantic_model_refused'}
       code = str(exc) if isinstance(exc, ValueError) and str(exc) in allowed else 'forbidden' if isinstance(exc, PermissionError) else 'semantic_relevance_failed'
       if isinstance(exc,MpstatsApiError):
-        code='semantic_source_rate_limited' if exc.status==429 else 'semantic_source_access_denied' if exc.status in (401,403) else 'semantic_source_unavailable'
+        code=semantic_mpstats_error(exc.status)
       elif isinstance(exc,urlerror.HTTPError):
         code='semantic_model_rate_limited' if exc.code==429 else 'semantic_model_access_denied' if exc.code in (401,403) else 'semantic_model_unavailable'
       elif isinstance(exc,TimeoutError):
@@ -19142,13 +19190,13 @@ class SemanticJobWorker:
               active_scopes = {value[1] for value in pending.values()}
               source_pending = any(value[2] for value in pending.values())
               with semantic_job_connection(self.path) as db:
-                rows = db.execute("SELECT id,portal_id,user_login,facts_hash,model_key,(source_json IS NULL OR source_json='') AS needs_source FROM semantic_jobs WHERE status IN ('queued','collecting','classifying','saving') AND scheduled_at<=? ORDER BY scheduled_at,created_at LIMIT 64", (time.time(),)).fetchall()
+                rows = semantic_due_jobs(db, time.time())
               for row in rows:
                 scope = (row['portal_id'], row['user_login'], row['facts_hash'], row['model_key'])
                 # Jobs with identical facts share a paid cache: never classify that scope twice at once.
                 if row['id'] in active_ids or scope in active_scopes:
                   continue
-                # Parallel classification must not multiply the old MPStats source concurrency.
+                # Select at most one source step while the durable report is being started or polled.
                 if row['needs_source'] and source_pending:
                   continue
                 pending[pool.submit(self.step, row['id'])] = (row['id'], scope, row['needs_source'])
@@ -25497,8 +25545,7 @@ def workflow_prepare_semantic_rankings(portal,payload,user):
   try:
     result=fetch_mpstats_keywords_core(raw,period=period,**({'marketplace':'Ozon'} if marketplace=='Ozon' else {}))
   except MpstatsApiError as exc:
-    code='semantic_source_rate_limited' if exc.status==429 else 'semantic_source_access_denied' if exc.status in (401,403) else 'semantic_source_unavailable'
-    raise workflow_error(code,502) from None
+    raise workflow_error(semantic_mpstats_error(exc.status),502) from None
   except ValueError:
     raise workflow_error('semantic_source_unavailable',502) from None
   finally:mpstats_call_context_stop(context)

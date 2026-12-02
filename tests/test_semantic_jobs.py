@@ -197,20 +197,60 @@ class SemanticJobsTest(unittest.TestCase):
 
     def test_provider_report_hash_survives_poll_and_worker_restart(self):
         job = server.semantic_create_job(self.wb, CARD, 'от моли', USER)
+        next_report = server.semantic_create_job(self.wb, {**CARD, 'nmID': '1002'}, 'от моли', USER)
+        classifier = self.create(self.ozon, result=source(1, 'Ozon'))
         with patch.object(server, 'get_service_integration_secret', return_value='fixture'), \
              patch.object(server, 'mpstats_post_body_json', return_value={'reportHash': 'persisted-report'}) as create, \
              patch.object(server, 'mpstats_get_json', return_value={}):
             self.worker.step(job['jobId'])
         create.assert_called_once()
         with server.connect_db() as db:
-            state = json.loads(db.execute('SELECT provider_json FROM semantic_jobs WHERE id=?', (job['jobId'],)).fetchone()[0])
+            row = db.execute('SELECT provider_json,scheduled_at FROM semantic_jobs WHERE id=?', (job['jobId'],)).fetchone()
+            state = json.loads(row['provider_json'])
+            due_while_waiting = {item['id'] for item in server.semantic_due_jobs(db, row['scheduled_at'] - 0.1)}
+            due_when_polling = {item['id'] for item in server.semantic_due_jobs(db, row['scheduled_at'] + 0.1)}
         self.assertEqual(state['reportHash'], 'persisted-report')
+        self.assertEqual(due_while_waiting, {classifier['jobId']})
+        self.assertEqual(due_when_polling, {classifier['jobId'], job['jobId']})
         other_worker = server.SemanticJobWorker(self.path)
         with patch.object(server, 'get_service_integration_secret', return_value='fixture'), \
              patch.object(server, 'mpstats_post_body_json', side_effect=AssertionError('must not create a second report')), \
              patch.object(server, 'mpstats_get_json', return_value={'words': [{'word': 'антимоль', 'wb_count': 30}]}):
             other_worker.step(job['jobId'])
             self.assertEqual(self.finish(job)['status'], 'ready')
+        with server.connect_db() as db:
+            self.assertIn(next_report['jobId'], {row['id'] for row in server.semantic_due_jobs(db, time.time())})
+
+    def test_explicit_report_rejection_is_retried_once_after_a_delay(self):
+        job = server.semantic_create_job(self.wb, CARD, 'от моли', USER)
+        rejection = server.MpstatsApiError(422, 'upstream diagnosis')
+        with patch.object(server, 'get_service_integration_secret', return_value='fixture'), \
+             patch.object(server, 'mpstats_post_body_json', side_effect=rejection) as create:
+            self.worker.step(job['jobId'])
+            self.assertEqual(server.semantic_get_job(job['jobId'], self.wb, USER)['status'], 'queued')
+            with server.connect_db() as db:
+                row = db.execute('SELECT provider_json,scheduled_at FROM semantic_jobs WHERE id=?', (job['jobId'],)).fetchone()
+                state = json.loads(row['provider_json'])
+                self.assertTrue(state['reportCreationRetried'])
+                self.assertFalse(state['creating'])
+                self.assertGreater(row['scheduled_at'], time.time() + 20)
+                self.assertEqual(server.semantic_due_jobs(db, time.time()), [])
+            self.worker.step(job['jobId'])
+            failed = server.semantic_get_job(job['jobId'], self.wb, USER)
+            self.assertEqual((failed['status'], failed['error']), ('failed', 'semantic_source_request_rejected'))
+            self.assertEqual(create.call_count, 2)
+
+    def test_reading_an_existing_report_does_not_repeat_creation_after_rejection(self):
+        job = server.semantic_create_job(self.wb, CARD, 'от моли', USER)
+        with server.connect_db() as db:
+            db.execute("UPDATE semantic_jobs SET provider_json=? WHERE id=?",
+                       (json.dumps({'reportHash': 'existing-report'}), job['jobId']))
+        with patch.object(server, 'get_service_integration_secret', return_value='fixture'), \
+             patch.object(server, 'mpstats_post_body_json', side_effect=AssertionError('report already exists')), \
+             patch.object(server, 'mpstats_get_json', side_effect=server.MpstatsApiError(422, 'rejected')):
+            self.worker.step(job['jobId'])
+        failed = server.semantic_get_job(job['jobId'], self.wb, USER)
+        self.assertEqual((failed['status'], failed['error']), ('failed', 'semantic_source_request_rejected'))
 
     def test_ambiguous_report_creation_is_not_retried_automatically(self):
         job = server.semantic_create_job(self.wb, CARD, 'от моли', USER)
