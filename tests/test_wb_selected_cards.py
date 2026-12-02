@@ -28,7 +28,7 @@ class WbSelectionTest(unittest.TestCase):
         self.assertEqual(len(server.list_portals()), 1)
 
     def test_complete_selection_saved_and_refresh_stays_bounded(self):
-        snapshot = {'cards': [{'nmID': 123, 'title': 'one'}, {'nmID': 456, 'title': 'two'}, {'nmID': 789, 'title': 'extra'}],
+        snapshot = {'cards': [{'nmID': 123, 'title': 'one'}, {'nmID': 456, 'title': 'two', 'stock': 0}, {'nmID': 789, 'title': 'extra'}],
                     'stats': {'cardCount': 3, 'portalName': 'Selected'}}
         with patch.object(server, 'fetch_wb_cards', return_value=snapshot) as fetch:
             status, body = self.create_selected('456\nhttps://www.wildberries.ru/catalog/123/detail.aspx?targetUrl=EX\n456')
@@ -37,6 +37,7 @@ class WbSelectionTest(unittest.TestCase):
             self.assertEqual(portal['selectedNmIds'], ['456', '123'])
             self.assertEqual([c['nmID'] for c in portal['realCards']], [456, 123])
             self.assertEqual(portal['cardCount'], 2)
+            self.assertEqual(portal['realCards'][0]['stock'], 0)
             refreshed = server.fetch_wb_cards_for_portal('test-only', pid)
             self.assertEqual([c['nmID'] for c in refreshed['cards']], [456, 123])
             self.assertEqual(fetch.call_args.kwargs['selected_nm_ids'], ['456', '123'])
@@ -50,9 +51,20 @@ class WbSelectionTest(unittest.TestCase):
             server.fetch_wb_cards_for_portal('test-only', pid)
             self.assertEqual(fetch.call_args.kwargs['selected_nm_ids'], ['456', '123'])
 
-    def test_missing_one_card_does_not_save_partial_cabinet(self):
-        with patch.object(server, 'fetch_wb_cards', return_value={'cards': [{'nmID': 123}], 'stats': {}}):
+    def test_missing_cards_are_reported_and_only_found_cards_are_saved(self):
+        snapshot = {'cards': [{'nmID': 123, 'stock': 0}], 'stats': {}}
+        with patch.object(server, 'fetch_wb_cards', return_value=snapshot) as fetch:
             status, body = self.create_selected('123,456')
+            self.assertEqual(status, 201, body)
+            self.assertEqual(body['selection'], {'requestedCount': 2, 'missingIds': ['456']})
+            self.assertEqual(body['portal']['selectedNmIds'], ['123'])
+            self.assertEqual(body['portal']['realCards'][0]['stock'], 0)
+            server.fetch_wb_cards_for_portal('fixture', body['portal']['id'])
+            self.assertEqual(fetch.call_args.kwargs['selected_nm_ids'], ['123'])
+
+    def test_no_found_card_does_not_save_cabinet(self):
+        with patch.object(server, 'fetch_wb_cards', return_value={'cards': [], 'stats': {}}):
+            status, body = self.create_selected('456')
         self.assertEqual(status, 400, body)
         self.assertEqual(body['missingNmIds'], ['456'])
         self.assertEqual(len(server.list_portals()), 1)
@@ -88,7 +100,7 @@ class WbSelectionTest(unittest.TestCase):
              patch.object(server, 'fetch_wb_prices', return_value={}) as prices, \
              patch.object(server, 'fetch_wb_marketplace_stocks', return_value=[]) as stocks, \
              patch.object(server, 'fetch_wb_analytics_wb_stocks', return_value=[]):
-            snapshot = server.fetch_wb_cards('test-only', selected_nm_ids=['456', '123'])
+            snapshot = server.fetch_wb_cards('test-only', selected_nm_ids=['456', '123', '789'], allow_partial=True)
         self.assertEqual([c['nmID'] for c in snapshot['cards']], [456, 123])
         self.assertEqual(prices.call_args.args[1], [456, 123])
 

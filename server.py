@@ -1623,15 +1623,16 @@ def wb_portal_selected_ids(row):
   return clean_wb_selected_ids(explicit or [card.get('nmID') for card in wb_snapshot_cards_from_row(row)])
 
 
-def scope_wb_snapshot(snapshot, selected_ids):
+def scope_wb_snapshot(snapshot, selected_ids, *, allow_partial=False):
   wanted = clean_wb_selected_ids(selected_ids)
   by_id = {str(card.get('nmID')): card for card in snapshot.get('cards', [])}
   missing = [nm for nm in wanted if nm not in by_id]
-  if missing:
+  if missing and (not allow_partial or len(missing) == len(wanted)):
     raise WbSelectionError('wb_selected_cards_not_found', missing)
-  cards = [by_id[nm] for nm in wanted]
+  cards = [by_id[nm] for nm in wanted if nm in by_id]
   problems = sum(1 for card in cards if int(card.get('issueCount') or 0) > 0)
-  return {**snapshot, 'cards': cards, 'stats': {**snapshot.get('stats', {}), 'cardCount': len(cards),
+  return {**snapshot, 'cards': cards, 'selection': {'requestedCount': len(wanted), 'missingIds': missing},
+          'stats': {**snapshot.get('stats', {}), 'cardCount': len(cards),
           'workCount': problems, 'problemCount': problems, 'sampleLimit': len(cards)}}
 
 
@@ -2031,7 +2032,7 @@ def public_portal_from_row(row, task_summary=None, include_cards=True):
     "marketplace": row["marketplace"],
     "mode": mode,
     "scope": row["scope"],
-    "selectedNmIds": json.loads(row['selected_ids_json'] or '[]') if 'selected_ids_json' in row.keys() else [],
+    "selectedNmIds": json.loads(row['selected_ids_json'] or '[]') if row["marketplace"] != "Ozon" and 'selected_ids_json' in row.keys() else [],
     "status": status,
     "isActive": bool(row["is_active"]),
     "ownerLogin": team.get("lead", ""),
@@ -2288,7 +2289,7 @@ def update_portal_manual_source(portal_id, store_url, manual_source, actor=None)
   with connect_db() as db:
     portal = db.execute(
       """
-      SELECT id, name, marketplace, api_connected, store_url, manual_source
+      SELECT id, name, marketplace, api_connected, store_url, manual_source, selected_ids_json
       FROM portals
       WHERE id = ?
       """,
@@ -2300,6 +2301,14 @@ def update_portal_manual_source(portal_id, store_url, manual_source, actor=None)
       raise ValueError("portal_source_manual_only")
     portal_name = portal["name"] or ""
     marketplace = portal["marketplace"] or ""
+    selected_ids = portal["selected_ids_json"]
+    if marketplace == 'Ozon' and selected_ids not in ('', '[]') and clean_manual_source != portal['manual_source']:
+      try:
+        edited_selection = set(ozon_selected_identifiers(clean_manual_source))
+      except ValueError:
+        edited_selection = set()
+      if edited_selection != set(ozon_selected_identifiers(portal['manual_source'])):
+        selected_ids = '[]'
     previous_fields = [
       key for key, value in {
         "storeUrl": portal["store_url"] or "",
@@ -2310,10 +2319,11 @@ def update_portal_manual_source(portal_id, store_url, manual_source, actor=None)
     db.execute(
       """
       UPDATE portals
-      SET store_url = ?, manual_source = ?, updated_at = CURRENT_TIMESTAMP
+      SET store_url = ?, manual_source = ?, selected_ids_json = ?,
+          updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
       """,
-      (clean_store_url, clean_manual_source, portal_id),
+      (clean_store_url, clean_manual_source, selected_ids, portal_id),
     )
   record_admin_event(actor, "portal_manual_source_updated", "portal", portal_id, portal_id=portal_id, details={
     "portalName": portal_name,
@@ -3901,10 +3911,11 @@ def ensure_ozon_portal_access(portal_id, user, edit=False, local_work=False):
 
 
 class OzonSellerError(Exception):
-    def __init__(self, code, status=502):
+    def __init__(self, code, status=502, *, selection=None):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.selection = selection
 
 
 OZON_READ_PATHS = {"/v3/product/list", "/v3/product/info/list", "/v4/product/info/attributes",
@@ -4112,17 +4123,21 @@ def create_connected_ozon_portal(name, scope, user, team, payload, store_url="",
     OZON_CONNECTION_INFLIGHT.add(limiter_key)
     OZON_CONNECTION_NEXT_CHECK[limiter_key] = time.monotonic() + 10
   try:
-    snapshot = fetch_ozon_seller_cards(credentials, scope, manual_source, context={"user": user})
+    snapshot = fetch_ozon_seller_cards(credentials, scope, manual_source, context={"user": user}, allow_partial=True)
     result = {"productCount": snapshot["productCount"]}
+    selected_products = []
+    if scope == "selected":
+      selected_products = [card["productId"] for card in snapshot["cards"]]
+      result["selection"] = snapshot["selection"]
     with connect_db() as db:
       # A failed key, duplicate account or encryption failure leaves no empty cabinet.
       db.execute("BEGIN IMMEDIATE")
       if db.execute("SELECT 1 FROM portal_integrations WHERE provider = 'ozon' AND external_key = ?", (account_digest,)).fetchone():
         raise ValueError("ozon_account_already_connected")
       cursor = db.execute("""
-        INSERT INTO portals (name, marketplace, scope, status, store_url, manual_source, client_name, created_by)
-        VALUES (?, 'Ozon', ?, 'Ozon Seller API: доступ проверен', ?, ?, ?, ?)
-      """, (name, scope, store_url, manual_source, client_name, user_login_value(user)))
+        INSERT INTO portals (name, marketplace, scope, status, store_url, manual_source, client_name, created_by, selected_ids_json)
+        VALUES (?, 'Ozon', ?, 'Ozon Seller API: доступ проверен', ?, ?, ?, ?, ?)
+      """, (name, scope, store_url, manual_source, client_name, user_login_value(user), json.dumps(selected_products)))
       portal_id = cursor.lastrowid
       for project_role, user_login in team.items():
         if user_login:
@@ -4157,17 +4172,26 @@ def ozon_selected_identifiers(manual_source):
         break
       lines.append(line)
     text = "\n".join(lines)
-  identifiers = set(filter(None, (part.strip() for part in re.split(r"[,;\s]+", text))))
+  identifiers = list(dict.fromkeys(filter(None, re.split(r"[,;\s]+", text))))
   if not identifiers:
     raise ValueError("ozon_selected_cards_required")
   return identifiers
 
 
+def ozon_seller_product_skus(info, listed):
+  stocks = info.get("stocks")
+  stock_rows = stocks.get("stocks") if isinstance(stocks, dict) else []
+  values = [info.get("sku"), listed.get("sku")]
+  for rows in (info.get("sources"), stock_rows):
+    if isinstance(rows, list):
+      values.extend(row.get("sku") for row in rows if isinstance(row, dict))
+  return list(dict.fromkeys(str(value) for value in values if value))
+
+
 def ozon_seller_snapshot_card(info, attributes, definitions, listed):
   product_id = str(info["id"])
-  sku = str(info.get("sku") or listed.get("sku") or "")
-  if not sku:
-    sku = str(next((source.get("sku") for source in info.get("sources", []) if source.get("sku")), ""))
+  skus = ozon_seller_product_skus(info, listed)
+  sku = skus[0] if skus else ""
   offer_id = str(info.get("offer_id") or listed.get("offer_id") or "")
   definition_map = {str(item["id"]): item for item in definitions if isinstance(item, dict) and item.get("id")}
   characteristic_rows, values_by_id = [], {}
@@ -4209,7 +4233,7 @@ def ozon_seller_snapshot_card(info, attributes, definitions, listed):
   issues = [label for missing, label in [(not photos, "Нет фото"), (not description, "Нет описания"), (not characteristic_rows, "Нет характеристик")] if missing]
   return {
     "marketplace": "ozon", "source": "ozon-seller-api", "cardKey": draft_card_key(sku or product_id),
-    "id": sku or product_id, "sku": sku, "productId": product_id, "offerId": offer_id, "vendorCode": offer_id,
+    "id": sku or product_id, "sku": sku, "skus": skus, "productId": product_id, "offerId": offer_id, "vendorCode": offer_id,
     "title": info.get("name") or attributes.get("name") or f"Ozon {product_id}", "description": description,
     "brand": ", ".join(values_by_id.get("85", [])), "subjectName": category, "category": category,
     "descriptionCategoryId": info.get("description_category_id") or attributes.get("description_category_id"),
@@ -4224,9 +4248,9 @@ def ozon_seller_snapshot_card(info, attributes, definitions, listed):
   }
 
 
-def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context=None):
+def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context=None, *, allow_partial=False, selected_products=None):
   deadline = time.monotonic() + OZON_SYNC_SECONDS
-  selected = ozon_selected_identifiers(manual_source) if scope == "selected" else None
+  selected = (selected_products or ozon_selected_identifiers(manual_source)) if scope == "selected" else None
   def call(path, payload):
     return ozon_request_json(credentials["clientId"], credentials["apiKey"], path, payload, deadline=deadline, context=context)
   listed, cursor, cursors = {}, "", set()
@@ -4273,20 +4297,30 @@ def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context
         output[str(item["id"])] = item
       if seen != set(batch):
         raise OzonSellerError("ozon_incomplete_response")
+  selection = None
   if selected is not None:
-    matched = set()
-    filtered = []
+    by_identifier = {}
     for key in ids:
       item = info_by_id[key]
-      identifiers = {key, str(item.get("sku") or listed[key].get("sku") or ""), str(item.get("offer_id") or "")}
-      identifiers.update(str(source.get("sku")) for source in item.get("sources", []) if isinstance(source, dict))
-      overlap = selected & identifiers
-      if overlap:
-        filtered.append(key)
-        matched.update(overlap)
-    if matched != selected:
-      raise OzonSellerError("ozon_selected_cards_not_found", 409)
-    ids = filtered
+      identifiers = [key] if selected_products else [
+        key, str(item.get("offer_id") or listed[key].get("offer_id") or ""),
+        *ozon_seller_product_skus(item, listed[key]),
+      ]
+      for identifier in identifiers:
+        by_identifier.setdefault(identifier, set()).add(key)
+    missing, ambiguous, matched = [], [], set()
+    for identifier in selected:
+      matches = by_identifier.get(identifier, ())
+      if not matches:
+        missing.append(identifier)
+      elif len(matches) > 1:
+        ambiguous.append(identifier)
+      else:
+        matched.update(matches)
+    selection = {"requestedCount": len(selected), "missingIds": missing, "ambiguousIds": ambiguous}
+    if not matched or ((missing or ambiguous) and not allow_partial):
+      raise OzonSellerError("ozon_selected_cards_not_found", 409, selection=selection)
+    ids = [key for key in ids if key in matched]
   definitions = {}
   cards = []
   for key in ids:
@@ -4303,7 +4337,7 @@ def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context
       raise OzonSellerError("ozon_invalid_response") from None
   if time.monotonic() >= deadline:
     raise OzonSellerError("ozon_sync_timeout", 504)
-  return {"cards": cards, "productCount": total, "loadedAt": utc_now().isoformat()}
+  return {"cards": cards, "productCount": total, "loadedAt": utc_now().isoformat(), "selection": selection}
 
 
 def ozon_card_identity_tokens(card):
@@ -4365,13 +4399,15 @@ def refresh_ozon_seller_cards(portal_id, user):
     OZON_CONNECTION_NEXT_CHECK[limiter_key] = time.monotonic() + 10
   try:
     row = get_portal_row(numeric_id, user)
-    snapshot = fetch_ozon_seller_cards(credentials, row["scope"], row["manual_source"], context={"user": user, "portalId": numeric_id})
+    snapshot = fetch_ozon_seller_cards(credentials, row["scope"], row["manual_source"],
+                                      context={"user": user, "portalId": numeric_id},
+                                      selected_products=json.loads(row["selected_ids_json"] or "[]"))
     ensure_ozon_portal_access(numeric_id, user, edit=True)
     with connect_db() as db:
       db.execute("BEGIN IMMEDIATE")
       current = db.execute("SELECT token_digest FROM portal_integrations WHERE portal_id = ? AND provider = 'ozon'", (numeric_id,)).fetchone()
-      source = db.execute("SELECT scope, manual_source FROM portals WHERE id = ?", (numeric_id,)).fetchone()
-      if not current or current["token_digest"] != previous["token_digest"] or (source["scope"], source["manual_source"]) != (row["scope"], row["manual_source"]):
+      source = db.execute("SELECT scope, manual_source, selected_ids_json FROM portals WHERE id = ?", (numeric_id,)).fetchone()
+      if not current or not source or current["token_digest"] != previous["token_digest"] or tuple(source) != (row["scope"], row["manual_source"], row["selected_ids_json"]):
         raise ValueError("ozon_connection_changed")
       saved = save_ozon_seller_snapshot(db, numeric_id, snapshot)
       db.execute("UPDATE portal_integrations SET status = 'verified', last_checked_at = CURRENT_TIMESTAMP WHERE portal_id = ? AND provider = 'ozon'", (numeric_id,))
@@ -11204,18 +11240,17 @@ def public_service_integration(row):
   }
 
 
+def service_integration_metadata(db, provider):
+  return public_service_integration(db.execute(
+    "SELECT provider, status, updated_by, updated_at, last_checked_at FROM service_integrations WHERE provider = ?",
+    (provider,),
+  ).fetchone())
+
+
 def get_service_integration(provider):
   init_db()
   with connect_db() as db:
-    row = db.execute(
-      """
-      SELECT provider, status, updated_by, updated_at, last_checked_at
-      FROM service_integrations
-      WHERE provider = ?
-      """,
-      (provider,),
-    ).fetchone()
-  return public_service_integration(row)
+    return service_integration_metadata(db, provider)
 
 
 def get_service_integration_secret(provider):
@@ -11234,18 +11269,18 @@ def get_service_integration_secret(provider):
   return decrypt_secret(row["token_nonce"], row["token_ciphertext"], service_integration_aad(provider))
 
 
-def update_service_integration_check(provider, status):
-  init_db()
+def update_service_integration_check(provider, status, token_digest):
   with connect_db() as db:
-    db.execute(
+    changed = db.execute(
       """
       UPDATE service_integrations
-      SET status = ?, last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE provider = ?
+      SET status = ?, last_checked_at = CURRENT_TIMESTAMP
+      WHERE provider = ? AND token_digest = ?
       """,
-      (status, provider),
-    )
-  return get_service_integration(provider)
+      (status, provider, token_digest),
+    ).rowcount
+    integration = service_integration_metadata(db, provider)
+  return integration, bool(changed)
 
 
 def save_service_integration(provider, token, user):
@@ -11262,7 +11297,7 @@ def save_service_integration(provider, token, user):
         provider, status, token_nonce, token_ciphertext, token_digest,
         created_by, updated_by, last_checked_at
       )
-      VALUES (?, 'stored', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      VALUES (?, 'stored', ?, ?, ?, ?, ?, CASE WHEN ? = 'mpstats' THEN NULL ELSE CURRENT_TIMESTAMP END)
       ON CONFLICT(provider) DO UPDATE SET
         status = 'stored',
         token_nonce = excluded.token_nonce,
@@ -11270,7 +11305,7 @@ def save_service_integration(provider, token, user):
         token_digest = excluded.token_digest,
         updated_by = excluded.updated_by,
         updated_at = CURRENT_TIMESTAMP,
-        last_checked_at = CURRENT_TIMESTAMP
+        last_checked_at = excluded.last_checked_at
       """,
       (
         provider,
@@ -11279,9 +11314,10 @@ def save_service_integration(provider, token, user):
         secret_digest(token),
         user["login"],
         user["login"],
+        provider,
       ),
     )
-  return get_service_integration(provider)
+    return service_integration_metadata(db, provider)
 
 
 def create_session(db, user_id, remember=False):
@@ -11630,9 +11666,13 @@ def _mpstats_get_json(token, path, attempts=3):
       if retryable and attempt < attempts - 1:
         time.sleep(retry_after if retry_after is not None else 0.5 * (2 ** attempt))
         continue
+      try:
+        fallback = HTTPStatus(exc.code).phrase
+      except ValueError:
+        fallback = f"HTTP {exc.code}"
       raise MpstatsApiError(
         exc.code,
-        mpstats_error_message(response_body, HTTPStatus(exc.code).phrase),
+        mpstats_error_message(response_body, fallback),
         retryable=retryable,
       ) from exc
     except (TimeoutError, urlerror.URLError) as exc:
@@ -11641,7 +11681,7 @@ def _mpstats_get_json(token, path, attempts=3):
         time.sleep(0.5 * (2 ** attempt))
         continue
       raise MpstatsApiError(HTTPStatus.GATEWAY_TIMEOUT, "mpstats_request_timeout", retryable=True) from exc
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
       raise MpstatsApiError(HTTPStatus.BAD_GATEWAY, "mpstats_invalid_json", retryable=False) from exc
 
   raise MpstatsApiError(HTTPStatus.BAD_GATEWAY, "mpstats_request_failed", retryable=True)
@@ -11707,29 +11747,17 @@ def check_mpstats_connection():
       "message": "mpstats_key_missing",
       "integration": get_service_integration(MPSTATS_PROVIDER),
     }
+  result = {"ok": True, "status": "verified"}
   try:
-    payload = mpstats_get_json(token, f"/analytics/v1/wb/items/{MPSTATS_CHECK_ITEM_ID}")
+    payload = mpstats_get_json(token, f"/analytics/v1/wb/items/{MPSTATS_CHECK_ITEM_ID}", attempts=1)
+    if not isinstance(payload, dict) or not (payload.get("id") or payload.get("name")) or payload.get("error"):
+      raise MpstatsApiError(HTTPStatus.BAD_GATEWAY, "mpstats_invalid_response")
+    result["sampleItem"] = {"id": payload.get("id"), "name": payload.get("name")}
   except MpstatsApiError as exc:
-    status = "auth_error" if exc.status == HTTPStatus.UNAUTHORIZED else "rate_limited" if exc.status == 429 else "error"
-    integration = update_service_integration_check(MPSTATS_PROVIDER, status)
-    return {
-      "ok": False,
-      "status": status,
-      "httpStatus": int(exc.status),
-      "retryable": bool(exc.retryable),
-      "message": exc.message,
-      "integration": integration,
-    }
-  integration = update_service_integration_check(MPSTATS_PROVIDER, "verified")
-  return {
-    "ok": True,
-    "status": "verified",
-    "sampleItem": {
-      "id": payload.get("id") if isinstance(payload, dict) else "",
-      "name": payload.get("name") if isinstance(payload, dict) else "",
-    },
-    "integration": integration,
-  }
+    status = {401: "auth_error", 403: "access_error", 429: "rate_limited", 504: "timeout"}.get(exc.status, "error")
+    result = {"ok": False, "status": status, "httpStatus": int(exc.status), "retryable": bool(exc.retryable)}
+  integration, checked = update_service_integration_check(MPSTATS_PROVIDER, result["status"], secret_digest(token))
+  return {**(result if checked else {"ok": False, "status": "changed"}), "integration": integration}
 
 
 def normalize_mpstats_characteristics(payload):
@@ -23531,7 +23559,7 @@ def enrich_wb_cards_with_commercial_data(cards, prices, seller_stock_rows, wb_st
   return cards
 
 
-def fetch_wb_cards(token, max_cards=100, selected_nm_ids=None):
+def fetch_wb_cards(token, max_cards=100, selected_nm_ids=None, *, allow_partial=False):
   selected = clean_wb_selected_ids(selected_nm_ids) if selected_nm_ids is not None else None
   selection_deadline = time.monotonic() + 90 if selected else None
 
@@ -23592,9 +23620,9 @@ def fetch_wb_cards(token, max_cards=100, selected_nm_ids=None):
         if str(card.get('nmID')) == nm:
           by_id[nm] = card
     missing = [nm for nm in selected if nm not in by_id]
-    if missing:
+    if missing and (not allow_partial or len(missing) == len(selected)):
       raise WbSelectionError('wb_selected_cards_not_found', missing)
-    cards = [by_id[nm] for nm in selected]
+    cards = [by_id[nm] for nm in selected if nm in by_id]
   normalized_cards = [normalize_wb_card(card) for card in cards[:max_cards]]
   wb_warnings = []
   nm_ids = wb_cards_nm_ids(normalized_cards)
@@ -27419,7 +27447,12 @@ class OpticardsHandler(BaseHTTPRequestHandler):
     if path == "/api/integrations/mpstats":
       if not self.require_user():
         return
-      self.send_json(HTTPStatus.OK, {"integration": get_service_integration(MPSTATS_PROVIDER)})
+      try:
+        integration = get_service_integration(MPSTATS_PROVIDER)
+      except sqlite3.OperationalError:
+        self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "mpstats_storage_unavailable"})
+        return
+      self.send_json(HTTPStatus.OK, {"integration": integration})
       return
 
     if path == "/api/approval-workflow":
@@ -28140,7 +28173,7 @@ class OpticardsHandler(BaseHTTPRequestHandler):
         except PermissionError:
           self.send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
         except OzonSellerError as exc:
-          self.send_json(exc.status, {"error": exc.code})
+          self.send_json(exc.status, {"error": exc.code, **({"selection": exc.selection} if exc.selection else {})})
         except ValueError as exc:
           self.send_json(getattr(exc,'status',400), {"error": str(exc)})
         except RuntimeError:
@@ -28163,10 +28196,13 @@ class OpticardsHandler(BaseHTTPRequestHandler):
           return
         try:
           selected = clean_wb_selected_ids(payload.get('selectedNmIds')) if scope == 'selected' else None
-          snapshot = (fetch_wb_cards(api_key, max_cards=WB_MAX_CARDS_PER_SYNC, selected_nm_ids=selected)
+          snapshot = (fetch_wb_cards(api_key, max_cards=WB_MAX_CARDS_PER_SYNC, selected_nm_ids=selected, allow_partial=True)
                       if selected else fetch_wb_cards(api_key, max_cards=100))
+          selection = None
           if selected:
-            snapshot = scope_wb_snapshot(snapshot, selected)
+            snapshot = scope_wb_snapshot(snapshot, selected, allow_partial=True)
+            selection = snapshot["selection"]
+            selected = [str(card["nmID"]) for card in snapshot["cards"]]
           existing_portal = find_portal_by_integration_external_key(
             WB_PROVIDER,
             wb_snapshot_external_key(snapshot),
@@ -28217,7 +28253,7 @@ class OpticardsHandler(BaseHTTPRequestHandler):
 
         self.send_json(
           HTTPStatus.CREATED,
-          {"portal": public_portal_from_row(get_portal_row(portal_id, user))},
+          {"portal": public_portal_from_row(get_portal_row(portal_id, user)), **({"selection": selection} if selection else {})},
         )
         return
 
@@ -28399,36 +28435,31 @@ class OpticardsHandler(BaseHTTPRequestHandler):
       if not user_can_manage_portals(user):
         self.send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
         return
-      payload = self.read_json() or {}
-      if payload.get("action") == "check":
-        try:
+      payload = self.read_json()
+      if not isinstance(payload, dict):
+        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
+        return
+      try:
+        if payload.get("action") == "check":
           context_token = mpstats_call_context_start(user, "Настройки: проверка MPStats API", details={"action": "check"})
           try:
             result = check_mpstats_connection()
           finally:
             mpstats_call_context_stop(context_token)
-        except RuntimeError:
-          self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "secret_storage_unavailable"})
-          return
-        self.send_json(HTTPStatus.OK, result)
-        return
-      api_key = str(payload.get("apiKey", "")).strip()
-      try:
-        save_service_integration(MPSTATS_PROVIDER, api_key, user)
-        context_token = mpstats_call_context_start(user, "Настройки: сохранение MPStats API", details={"action": "save-and-check"})
-        try:
-          result = check_mpstats_connection()
-        finally:
-          mpstats_call_context_stop(context_token)
-        record_admin_event(user, "service_integration_saved", "integration", MPSTATS_PROVIDER, details={
-          "provider": MPSTATS_PROVIDER,
-          "status": result.get("status") or "",
-        })
-      except RuntimeError:
+        else:
+          value = payload.get("apiKey")
+          if not isinstance(value, str) or not re.fullmatch(r"[!-~]{8,4096}", value.strip()):
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_mpstats_key"})
+            return
+          integration = save_service_integration(MPSTATS_PROVIDER, value, user)
+          result = {"ok": True, "status": "stored", "integration": integration}
+          record_admin_event(user, "service_integration_saved", "integration", MPSTATS_PROVIDER,
+                             details={"provider": MPSTATS_PROVIDER, "status": "stored"})
+      except (RuntimeError, InvalidTag, ValueError):
         self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "secret_storage_unavailable"})
         return
-      except ValueError:
-        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_mpstats_key"})
+      except sqlite3.OperationalError:
+        self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "mpstats_storage_unavailable"})
         return
       self.send_json(HTTPStatus.OK, result)
       return

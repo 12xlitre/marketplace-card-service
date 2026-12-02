@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import './contentWorkflow.css';
 import {MailComposer} from './ClientMail';
 import {DayDialog} from './WorkCalendar';
-import {matchWorkflowCards, workflowCardKey, workflowCardIdentifiers} from './workflowCardSelection';
+import {cardSelectionIssues, cardSelectionSummary, matchWorkflowCards, workflowCardKey, workflowCardIdentifiers} from './workflowCardSelection';
 import {visibleWorkflowBatches} from './workflowTaskVisibility';
 import {nextWorkflowContentCard, workflowCalendarLabel, workflowCalendarTaskHref, workflowCardRun, workflowDeliveryText, workflowSemanticProgress} from './workflowPresentation';
 import WorkflowContentFields from './WorkflowContentFields';
@@ -48,7 +48,7 @@ async function attachment(file,limit=2*1024*1024){
   return {name:file.name,type:file.type,size:file.size,dataUrl};
 }
 
-export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportReport,mode='periods'}){
+export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportReport,onNotice,mode='periods'}){
   const [data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [selected,setSelected]=useState(()=>new URLSearchParams(location.search).get('workflow')||sessionStorage.getItem('workflow:'+portal.id)||''),[detail,setDetail]=useState(null);
   const [create,setCreate]=useState(null),[approval,setApproval]=useState(null),[editor,setEditor]=useState(null),[mail,setMail]=useState(null),[incoming,setIncoming]=useState(null);
@@ -230,7 +230,7 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
       {d.batchTitle?<p>Задача: {d.batchTitle}</p>:null}<ErrorNote error={d.error}/>
     </article>)}</details>:null}
     {data.events.length?<details className="cw-events"><summary>История: файлы, передачи и согласование</summary>{data.events.map(e=><p key={e.id}><time>{new Date(e.created_at.replace(' ','T')+'Z').toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</time> · {e.actor||'Сервис'} · {eventLabel(e.action)} {e.details.name||e.details.version&&'· версия '+e.details.version||''}</p>)}</details>:null}
-    {create?<CreateWorkflow portal={portal} error={error} data={data} cards={cards} initial={create} busy={busy} onClose={()=>setCreate(null)} onSubmit={async payload=>{try{const r=await act(create.kind==='plan'?(create.plan?'revise_plan':'create_plan'):create.kind==='content'?'content_task':'standalone',payload);setCreate(null);if(create.kind==='plan'&&r.periodId){setSelected('');return}if(r.batchId)setSelected(r.batchId)}catch{}}}/>:null}
+    {create?<CreateWorkflow portal={portal} error={error} data={data} cards={cards} initial={create} busy={busy} onClose={()=>setCreate(null)} onSubmit={async (payload,notice)=>{try{const r=await act(create.kind==='plan'?(create.plan?'revise_plan':'create_plan'):create.kind==='content'?'content_task':'standalone',payload);setCreate(null);if(notice)onNotice?.(notice);if(create.kind==='plan'&&r.periodId){setSelected('');return}if(r.batchId)setSelected(r.batchId)}catch{}}}/>:null}
     {planning?<DayDialog value={planning} apiRequest={apiRequest} onClose={()=>setPlanning(null)} onSaved={()=>{setPlanning(null);reload().catch(e=>setError(e.message))}}/>:null}
     {approval?<Modal title={'Клиент согласовал план · версия '+approval.plan.version} onClose={()=>setApproval(null)}><form onSubmit={async e=>{e.preventDefault();try{await act('approve_plan',{periodId:approval.plan.id,version:approval.plan.version,day:approval.day,proof:approval.proof,comment:approval.comment});setApproval(null)}catch{}}}>
       <label className="field-label">Дата согласования<input type="date" required value={approval.day} onChange={e=>setApproval({...approval,day:e.target.value})}/></label>
@@ -262,14 +262,22 @@ function CreateWorkflow({portal,data,cards,initial,error,busy,onClose,onSubmit})
   const [cardNumbers,setCardNumbers]=useState('');
   const matching=matchWorkflowCards(cards,cardNumbers);
   const combinedKeys=[...new Set([...form.cardKeys,...matching.cardKeys])];
-  const unresolved=initial.kind!=='content'&&matching.tokens.length>0&&(matching.missing.length>0||matching.ambiguous.length>0||matching.cardKeys.some(key=>!form.cardKeys.includes(key)));
+  const unresolved=initial.kind!=='content'&&matching.cardKeys.some(key=>!form.cardKeys.includes(key));
+  const selection={requestedCount:matching.tokens.length,missingIds:matching.missing,ambiguousIds:matching.ambiguous};
+  const selectionIssues=cardSelectionIssues(selection);
+  function submit(event) {
+    event.preventDefault();
+    if (unresolved) return;
+    const notice=selectionIssues?cardSelectionSummary('Из списка добавлено',matching.cardKeys.length,selection):'';
+    onSubmit({...form,tasks:form.tasks.map(key=>({key,description:form.taskDescriptions[key]||data.taskDescriptions?.[key]||''}))},notice);
+  }
   const set=(key,value)=>setForm(f=>({...f,[key]:value}));
   const toggle=(key,value)=>{
     let next=form[key].includes(value)?form[key].filter(v=>v!==value):[...form[key],value];
     if(key==='tasks'&&!form.tasks.includes(value)){if(value==='content')next=next.filter(v=>!['optimized_product_title','optimized_characteristics','optimized_description'].includes(v));else if(['optimized_product_title','optimized_characteristics','optimized_description'].includes(value))next=next.filter(v=>v!=='content')}
     set(key,next);
   };
-  return <Modal title={initial.kind==='plan'?(initial.plan?'Новая версия плана':'Новый период и план'):initial.kind==='content'?'Контент по этому набору СЯ':'Набор СЯ без периода'} onClose={onClose}><form onSubmit={e=>{e.preventDefault();if(!unresolved)onSubmit({...form,tasks:form.tasks.map(key=>({key,description:form.taskDescriptions[key]||data.taskDescriptions?.[key]||''}))})}}>
+  return <Modal title={initial.kind==='plan'?(initial.plan?'Новая версия плана':'Новый период и план'):initial.kind==='content'?'Контент по этому набору СЯ':'Набор СЯ без периода'} onClose={onClose}><form onSubmit={submit}>
     <label className="field-label">Название<input value={form.title} onChange={e=>set('title',e.target.value)} placeholder="Работы на отчётный период"/></label>
     <label className="field-label">Исполнитель<select required value={form.assignee} onChange={e=>set('assignee',e.target.value)}>{data.people.filter(p=>p.canExecute&&(initial.kind!=='content'||data.canManage||p.login===data.login)).map(p=><option key={p.login} value={p.login}>{p.name}</option>)}</select></label>
     {initial.kind==='plan'?<><label className="field-label">Название клиента в PDF<input value={form.customerTitle} onChange={e=>set('customerTitle',e.target.value)} placeholder="Организация или имя клиента" maxLength="180"/></label><div className="form-two"><label className="field-label">Начало<input type="date" required value={form.start} onChange={e=>set('start',e.target.value)}/></label><label className="field-label">Окончание<input type="date" required value={form.end} min={form.start} onChange={e=>set('end',e.target.value)}/></label></div>
@@ -280,12 +288,11 @@ function CreateWorkflow({portal,data,cards,initial,error,busy,onClose,onSubmit})
       <h3>Карточки набора · выбрано {form.cardKeys.length}</h3><input aria-label="Поиск карточек для плана" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Артикул или название"/>
       <div className="cw-card-numbers"><label className="field-label">Номера или артикулы карточек<textarea aria-label="Номера или артикулы карточек" rows={3} maxLength={30000} value={cardNumbers} onChange={e=>setCardNumbers(e.target.value)} placeholder="Вставьте столбец из Excel или список через запятую"/></label>
         <p className="status-note">WB: nmID или артикул продавца. Ozon: SKU, Ozon ID или offer ID. Разделяйте номера переносом строки, запятой или точкой с запятой.</p>
-        {matching.tokens.length?<div aria-live="polite"><p>Найдено карточек: {matching.cardKeys.length}. Номеров в списке: {matching.tokens.length}.</p>
-          {matching.missing.length?<p className="form-error">Не найдены в этом кабинете: {matching.missing.join(', ')}. Проверьте номера или удалите их из списка.</p>:null}
-          {matching.ambiguous.length?<p className="form-error">Несколько карточек с одним артикулом: {matching.ambiguous.join(', ')}. Выберите нужные галочками и удалите эти артикулы из списка.</p>:null}
+        {matching.tokens.length?<div aria-live="polite"><p>{cardSelectionSummary('Найдено',matching.cardKeys.length,selection)}</p>
+          {matching.ambiguous.length?<p className="status-note">Чтобы добавить карточку с совпадающим артикулом, отметьте её галочкой.</p>:null}
           {combinedKeys.length>200?<p className="form-error">Получается {combinedKeys.length} карточек. В одном плане можно выбрать до 200. Сократите список.</p>:null}
           <div className="task-batch-actions"><button className="btn mini" type="button" disabled={!matching.cardKeys.length||combinedKeys.length>200} onClick={()=>set('cardKeys',combinedKeys)}>Добавить найденные в набор</button><button className="btn mini" type="button" onClick={()=>setCardNumbers('')}>Очистить список номеров</button></div>
-          {unresolved?<p className="status-note">Перед созданием добавьте найденные карточки и исправьте список. Подбор запустится только по отмеченному набору.</p>:<p className="status-note">Все найденные карточки отмечены. Проверьте набор перед созданием плана.</p>}
+          {unresolved?<p className="status-note">Перед созданием добавьте найденные карточки в набор.</p>:null}
         </div>:null}
       </div>
       <div className="task-batch-actions"><button className="btn mini" type="button" onClick={()=>set('cardKeys',cards.slice(0,200).map(keyOf))}>{cards.length>200?'Выбрать первые 200':'Выбрать все'}</button><button className="btn mini" type="button" onClick={()=>set('cardKeys',[])}>Снять выбор</button></div>

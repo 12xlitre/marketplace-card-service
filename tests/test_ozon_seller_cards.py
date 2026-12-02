@@ -94,6 +94,18 @@ class OzonFetchTest(unittest.TestCase):
             with self.assertRaisesRegex(server.OzonSellerError, "ozon_selected_cards_not_found"):
                 server.fetch_ozon_seller_cards(self.credentials, "selected", "Ozon SKU / offer ID: 1001\n9999")
 
+    def test_selected_onboarding_can_resolve_zero_stock_sku_and_report_missing_ids(self):
+        card = product(1)
+        card['sku'] = None
+        card['stocks']['stocks'][0]['sku'] = 1001
+        with patch.object(server, 'ozon_request_json', side_effect=fake_api([card, product(2)])):
+            snapshot = server.fetch_ozon_seller_cards(self.credentials, 'selected', '1001, 9999', allow_partial=True)
+            with self.assertRaises(server.OzonSellerError) as failed:
+                server.fetch_ozon_seller_cards(self.credentials, 'selected', '9999', allow_partial=True)
+        self.assertEqual([(c['sku'], c['stock']) for c in snapshot['cards']], [('1001', 0)])
+        self.assertEqual(snapshot['selection'], {'requestedCount': 2, 'missingIds': ['9999'], 'ambiguousIds': []})
+        self.assertEqual(failed.exception.selection['missingIds'], ['9999'])
+
     def test_missing_info_or_attributes_fails_closed(self):
         for broken_path, field in [("/v3/product/info/list", "items"), ("/v4/product/info/attributes", "result")]:
             request = fake_api([product(1), product(2)])
@@ -175,6 +187,17 @@ class OzonSyncTest(unittest.TestCase):
         self.assertNotIn(self.credentials["apiKey"], json.dumps(result))
         with self.assertRaisesRegex(server.OzonSellerError, "ozon_check_rate_limited"):
             server.refresh_ozon_seller_cards(self.portal, self.owner)
+
+    def test_partial_onboarding_keeps_the_confirmed_products_when_sku_changes(self):
+        credentials = {**self.credentials, 'clientId': '456'}
+        portal, result = server.create_connected_ozon_portal(
+            'Selected Ozon', 'selected', self.owner, {'lead': 'owner'}, credentials, manual_source='1001, 9999',
+        )
+        self.assertEqual(result['selection']['missingIds'], ['9999'])
+        self.assertEqual(result['saved']['total'], 1)
+        self.mock.side_effect = fake_api([product(1, sku=5001), product(2, sku=9999)])
+        refreshed = server.refresh_ozon_seller_cards(portal, self.owner)
+        self.assertEqual([(c['sku'], c['stock']) for c in refreshed['portal']['realCards']], [('5001', 0)])
 
     def test_forbidden_foreign_readonly_and_wb_before_network(self):
         for portal, user, error in [

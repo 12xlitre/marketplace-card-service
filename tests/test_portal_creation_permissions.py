@@ -54,6 +54,38 @@ class PortalCreationPermissionsTest(unittest.TestCase):
         client.close()
         return status, body
 
+    def test_mpstats_key_replacement_is_independent_of_a_failing_probe(self):
+        path = '/api/integrations/mpstats'
+        first, replacement = 'test-fixture-first-key', 'test-fixture-replacement-key'
+        with patch.object(server, 'mpstats_get_json', side_effect=server.MpstatsApiError(429, 'external message', True)) as probe:
+            self.assertEqual(self.request('reader', 'POST', path, {'apiKey': first})[0], 403)
+            status, body = self.request('owner', 'POST', path, {'apiKey': first})
+            self.assertEqual(status, 200)
+            self.assertEqual((body['status'], body['integration']['lastCheckedAt']), ('stored', ''))
+            probe.assert_not_called()
+            status, body = self.request('owner', 'POST', path, {'action': 'check'})
+            self.assertEqual((status, body['status'], body['httpStatus']), (200, 'rate_limited', 429))
+            self.assertNotIn('external message', json.dumps(body))
+            self.assertEqual(body['integration']['status'], 'rate_limited')
+            self.assertEqual(self.request('owner', 'POST', path, {'apiKey': 'token with a space'})[0], 400)
+            status, body = self.request('owner', 'POST', path, {'apiKey': replacement})
+            self.assertEqual((status, body['status'], body['integration']['lastCheckedAt']), (200, 'stored', ''))
+            self.assertNotIn(replacement, json.dumps(body))
+            self.assertEqual(server.get_service_integration_secret(server.MPSTATS_PROVIDER), replacement)
+            probe.assert_called_once()
+
+    def test_late_mpstats_check_cannot_set_status_of_replaced_key(self):
+        path = '/api/integrations/mpstats'
+        self.request('owner', 'POST', path, {'apiKey': 'test-fixture-first-key'})
+
+        def replace_key(*args, **kwargs):
+            server.save_service_integration(server.MPSTATS_PROVIDER, 'test-fixture-replacement-key', self.users['owner'])
+            return {'id': 123, 'name': 'Fixture'}
+
+        with patch.object(server, 'mpstats_get_json', side_effect=replace_key):
+            status, body = self.request('owner', 'POST', path, {'action': 'check'})
+        self.assertEqual((status, body['status'], body['integration']['status']), (200, 'changed', 'stored'))
+
     def test_anastasia_can_create_both_marketplaces_manually_and_keeps_scoped_access(self):
         user = self.users['anastasia.tech']
         self.assertTrue(server.public_user(user)['canCreatePortals'])

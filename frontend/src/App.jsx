@@ -14,6 +14,7 @@ import { ozonWorkflowReviewStatus } from "./workflowPresentation";
 import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState } from "./semanticRelevance";
 import { readBrowserValue, writeBrowserValue } from "./browserStorage";
 import { cardDescriptionText } from "./cardDescription";
+import { cardSelectionIssues, cardSelectionSummary, matchWorkflowCards } from "./workflowCardSelection";
 import {semanticExportRows, semanticExportWidths, semanticExportRowHeight, semanticApprovalCommentHeader, ozonFinalExportCore} from './semanticExport';
 import {
   Archive,
@@ -2433,12 +2434,10 @@ function bulkCardTokensFromText(value) {
       const raw = chunk.trim();
       if (!raw) return;
       const catalogMatch = raw.match(/\/catalog\/(\d+)/i);
-      const longNumberMatches = raw.match(/\d{5,}/g) || [];
       if (catalogMatch) addToken(catalogMatch[1]);
-      longNumberMatches.forEach(addToken);
-      if (!catalogMatch && !(longNumberMatches.length && /\s/.test(raw))) {
-        addToken(raw);
-      }
+      else if (/^\d+( +\d+)+$/.test(raw)) raw.split(/ +/).forEach(addToken);
+      else if (/\s/.test(raw) && /\d{5,}/.test(raw)) raw.match(/\d{5,}/g).forEach(addToken);
+      else addToken(raw);
     });
   return output;
 }
@@ -7133,7 +7132,9 @@ export default function App() {
     setSelectedPortalId(portal.id);
     setSellerTab("cabinet");
     setScreen("seller");
-    if (isOzonPortal(portal)) {
+    if (response.selection) {
+      setNotice(cardSelectionSummary("Кабинет создан. Загружено", portal.cardCount, response.selection));
+    } else if (isOzonPortal(portal)) {
       setNotice(portal.mode === "manual"
         ? "Ozon-кабинет создан без API. Для загрузки карточек нажмите «Обновить из MPStats» в кабинете."
         : `Ozon-кабинет создан. Загружено ${formatNumber(response.saved?.total || 0)} карточек. Подключение только для чтения.`);
@@ -7182,7 +7183,8 @@ export default function App() {
       setSelectedPortalId(portal.id);
       setSellerTab("cabinet");
       setScreen("seller");
-      setNotice(useApi ? `Ozon-кабинет создан. Через Seller API загружено ${formatNumber(response.saved?.total || 0)} карточек.` : "Ozon-кабинет создан с источником. Нажмите «Обновить из MPStats», чтобы посмотреть доступные данные.");
+      setNotice(response.selection ? cardSelectionSummary("Ozon-кабинет создан. Загружено", portal.cardCount, response.selection)
+        : useApi ? `Ozon-кабинет создан. Через Seller API загружено ${formatNumber(response.saved?.total || 0)} карточек.` : "Ozon-кабинет создан с источником. Нажмите «Обновить из MPStats», чтобы посмотреть доступные данные.");
       return true;
     } catch (error) {
       if (useApi || error.message?.startsWith('crm_') || error.message==='workflow_contacts_required') throw error;
@@ -9468,6 +9470,7 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
                   draftStatus={ozonDraftStatus}
                   onWorkStateChange={applyOzonWorkState}
                   onOpenCard={onOpenCard}
+                  onNotice={onNotice}
                   onOpenTasks={() => setSellerTab("tasks")}
                 />
                 <details className="cabinet-route">
@@ -9493,7 +9496,7 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
               </>
             ) : null}
 
-            {activeSellerTab === "tasks" && !portal.isDemo ? <ContentWorkflow portal={portal} cards={portal.realCards || []} onOpenCard={onOpenCard} apiRequest={apiRequest} mode="tasks" /> : null}
+            {activeSellerTab === "tasks" && !portal.isDemo ? <ContentWorkflow portal={portal} cards={portal.realCards || []} onOpenCard={onOpenCard} apiRequest={apiRequest} onNotice={onNotice} mode="tasks" /> : null}
             {activeSellerTab === "tasks" && !portal.isDemo ? <SemanticJobsList portalId={portal.id} onOpen={(key) => {
               const card = (portal.realCards || []).find((item) => ozonCardStableKey(item) === key);
               if (card) onOpenCard(card);
@@ -10909,8 +10912,9 @@ function OzonReportsPanel({ portal, cards, onNotice, helpEnabled = false }) {
   );
 }
 
-function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
+function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, onNotice, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
   const [query, setQuery] = useState("");
+  const [bulkNumbers, setBulkNumbers] = useState("");
   const [issueFilter, setIssueFilter] = useState("all");
   const [workFilter, setWorkFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -10948,7 +10952,13 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
   const semanticFinalCards = visibleCards.filter((card) => ozonSemanticDraftHasFinal(semanticDraftMap.get(ozonCardStableKey(card))));
   const contentFinalCards = visibleCards.filter((card) => ozonCardDraftHasFinalContent(contentDraftMap.get(ozonCardStableKey(card))));
   const selectedCards = visibleCards.filter((card) => selectedSet.has(ozonCardStableKey(card)));
+  const bulkMatch = matchWorkflowCards(visibleCards, bulkNumbers, ozonCardStableKey);
+  const bulkKeys = new Set(bulkMatch.cardKeys);
+  const bulkActive = bulkMatch.tokens.length > 0;
+  const bulkSelection = {requestedCount: bulkMatch.tokens.length, missingIds: bulkMatch.missing, ambiguousIds: bulkMatch.ambiguous};
+  const bulkIssues = cardSelectionIssues(bulkSelection);
   const filteredCards = visibleCards.filter((card) => {
+    if (bulkActive) return bulkKeys.has(ozonCardStableKey(card));
     const hasProblems = ozonCardProblemReasons(card).length > 0;
     const hasSignals = ozonCardDataSignals(card).length > 0;
     const cardWorkState = ozonWorkStateForCard(card, selectedSet, tasks);
@@ -11007,6 +11017,10 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
   }
 
   function toggleVisible() {
+    if (bulkActive && !allVisibleSelected) {
+      updateWorkState({ selectedKeys: visibleKeys });
+      return;
+    }
     const nextSet = new Set(selectedKeys);
     if (allVisibleSelected) {
       visibleKeys.forEach((key) => nextSet.delete(key));
@@ -11020,12 +11034,12 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
     const automatic = options.optimizationMode === "automatic";
     const now = new Date().toISOString();
     const batchId = `ozon-batch-${Date.now()}`;
-    const batchTitle = options.title || `${automatic ? "Автоматическая оптимизация" : "Контент"} Ozon: ${formatNumber(selectedCards.length)} ${pluralRu(selectedCards.length, "карточка", "карточки", "карточек")}`;
     const existingKeys = new Set(tasks.filter((task) => (task.optimizationMode === "automatic") === automatic).map((task) => task.cardKey));
     const eligibleCards = selectedCards.filter((card) => !existingKeys.has(ozonCardStableKey(card)));
+    const batchTitle = options.title || `${automatic ? "Автоматическая оптимизация" : "Контент"} Ozon: ${formatNumber(eligibleCards.length)} ${pluralRu(eligibleCards.length, "карточка", "карточки", "карточек")}`;
     if (!eligibleCards.length) { setPackageError("Для выбранных карточек уже есть задачи этого вида. Откройте их во вкладке задач."); return; }
     if (automatic && eligibleCards.length > 200) { setPackageError("В одной задаче автоматической оптимизации — до 200 SKU."); return; }
-    if (automatic && tasks.length + eligibleCards.length > 500) { setPackageError("В кабинете достигнут предел 500 задач. Завершите и уберите прежние задачи перед созданием новой пачки."); return; }
+    if (tasks.length + eligibleCards.length > 500) { setPackageError("В кабинете достигнут предел 500 задач. Завершите и уберите прежние задачи перед созданием новой пачки."); return; }
     const nextTasks = [
       ...tasks,
       ...eligibleCards
@@ -11054,14 +11068,20 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
         }),
     ];
     setPackageSaving(true); setPackageError("");
-    try { await updateWorkState({
-      tasks: nextTasks,
-      selectedKeys: [],
-      recentEvents: [
-        { id: `event-${Date.now()}`, action: "created", label: `Создана Ozon-задача: ${selectedCards.length} карточек`, at: now },
-        ...(workState?.recentEvents || []),
-      ],
-    }, { requireSaved: true, linkBatchId: batchId, workPeriodLinks: parseWorkPeriodTaskLinkValues(options.workPeriodLinks || []) });
+    try {
+      const saved = await updateWorkState({
+        tasks: nextTasks,
+        selectedKeys: [],
+        recentEvents: [
+          { id: `event-${Date.now()}`, action: "created", label: `Создана Ozon-задача: ${eligibleCards.length} карточек`, at: now },
+          ...(workState?.recentEvents || []),
+        ],
+      }, { requireSaved: true, linkBatchId: batchId, workPeriodLinks: parseWorkPeriodTaskLinkValues(options.workPeriodLinks || []) });
+      const count = saved.tasks.filter(task => task.batchId === batchId).length;
+      const fromList = bulkActive && selectedCards.every(card => bulkKeys.has(ozonCardStableKey(card)));
+      const notice = cardSelectionSummary("Взято в работу", count, fromList ? bulkSelection : {requestedCount: selectedCards.length});
+      const existing = selectedCards.length - eligibleCards.length;
+      onNotice?.(existing ? `${notice} У ${existing} карточек уже есть задачи этого вида.` : notice);
       setPackageForm(null);
       onOpenTasks?.();
     } catch { setPackageError("Не удалось сохранить задачу на сервере. Проверьте соединение и повторите."); }
@@ -11070,6 +11090,7 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
 
   function resetFilters() {
     setQuery("");
+    setBulkNumbers("");
     setIssueFilter("all");
     setWorkFilter("all");
     setCategoryFilter("all");
@@ -11163,11 +11184,17 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
               <option value="all">Все категории</option>
               {categories.map((category) => <option value={category} key={category}>{category}</option>)}
             </select>
+            <label className="bulk-card-filter">
+              <span>Список SKU / offer ID</span>
+              <textarea value={bulkNumbers} onChange={(event) => setBulkNumbers(event.target.value)}
+                placeholder="Вставьте столбец из таблицы" rows={3} />
+            </label>
           </div>
 
           <div className="cards-toolbar">
             <span>
               Показано {formatNumber(filteredCards.length)} из {formatNumber(visibleCards.length)} · {hasSellerApi ? "Ozon Seller API" : "MPStats"}
+              {bulkActive ? ` · найдено ${bulkKeys.size} из ${bulkMatch.tokens.length}` : ""}
               {workStatus === "loading" ? " · загружаем задачи" : ""}
               {workStatus === "saving" ? " · сохраняем задачи" : ""}
               {workStatus === "local-fallback" ? " · задачи пока не сохранены на сервере" : ""}
@@ -11179,12 +11206,13 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
                 <Plus size={16} />Взять в работу
               </button>
               <button className="btn" type="button" onClick={toggleVisible} disabled={!filteredCards.length}>
-                <CheckSquare size={16} />{allVisibleSelected ? "Убрать видимые" : "Выбрать видимые"}
+                <CheckSquare size={16} />{allVisibleSelected ? (bulkActive ? "Убрать найденные" : "Убрать видимые") : (bulkActive ? "Выбрать найденные" : "Выбрать видимые")}
               </button>
               <button className="btn" type="button" onClick={() => updateWorkState({ selectedKeys: [] })} disabled={!selectedKeys.length}>Очистить набор</button>
               <button className="btn ghost" type="button" onClick={resetFilters}>Сбросить фильтры</button>
             </div>
           </div>
+          {bulkActive && bulkIssues ? <div className="bulk-card-warning" role="status">{bulkIssues}</div> : null}
         </div>
 
         {filteredCards.length ? (
@@ -13691,6 +13719,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
 	                onOpenCard={(card) => onOpenCard(card, { sellerTab: "cabinet", backLabel: "Карточки" })}
 	                onWorkflowChange={replaceApprovalWorkflow}
 	                onWorkPeriodChange={replaceSellerWorkPeriod}
+	                onNotice={onNotice}
 	                onAutomaticTasksCreated={(tasks) => { setAutomaticTasks(tasks); setSellerTab("tasks"); }}
 	              />
             </section>
@@ -13721,7 +13750,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
             ) : null}
             {activeSellerTab === "tasks" ? (
               <>
-              {!portal.isDemo ? <ContentWorkflow portal={portal} cards={cards} onOpenCard={onOpenCard} apiRequest={apiRequest} mode="tasks" /> : null}
+              {!portal.isDemo ? <ContentWorkflow portal={portal} cards={cards} onOpenCard={onOpenCard} apiRequest={apiRequest} onNotice={onNotice} mode="tasks" /> : null}
               {!portal.isDemo ? <SemanticJobsList portalId={portal.id} onOpen={(key) => {
                 const card = cards.find((item) => cardDraftKey(item) === key);
                 if (card) onOpenCard(card);
@@ -14399,7 +14428,7 @@ function WorkPeriodsPanel({ portal, cards = [], onOpenCard, findUser, canManage 
 
   return (
     <>
-      {canUseBackend ? <ContentWorkflow portal={portal} cards={cards} onOpenCard={onOpenCard} apiRequest={apiRequest} mode="periods" onExportReport={plan=>downloadFinalWorkPeriodReport({id:plan.id,title:plan.title,period:{start:plan.start,end:plan.end}})} /> : null}
+      {canUseBackend ? <ContentWorkflow portal={portal} cards={cards} onOpenCard={onOpenCard} apiRequest={apiRequest} onNotice={onNotice} mode="periods" onExportReport={plan=>downloadFinalWorkPeriodReport({id:plan.id,title:plan.title,period:{start:plan.start,end:plan.end}})} /> : null}
       <section className="workspace-strip work-periods-strip">
         <div className="strip-head">
           <div>
@@ -14858,7 +14887,7 @@ function defaultWorkPackageForm() {
   return { workTypes: ["content"], title: "", comment: "", workPeriodLink: "", workPeriodLinks: [] };
 }
 
-function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated }) {
+function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated, onNotice }) {
   const storageKey = `opticards-workset:${portal?.id || "portal"}`;
   const [query, setQuery] = useState("");
   const [bulkFilterText, setBulkFilterText] = useState("");
@@ -14984,15 +15013,14 @@ function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workP
     });
   }
   const bulkUnmatchedTokens = bulkFilterActive ? bulkTokens.filter((token) => !bulkMatchedTokenSet.has(token)) : [];
+  const bulkMatchKeys = new Set(bulkMatchedCards.map(cardStableKey));
+  const bulkSelection = {requestedCount: bulkTokens.length, missingIds: bulkUnmatchedTokens};
   const visibleCards = cards.filter((card) => {
     const key = cardStableKey(card);
-    const identifiers = cardIdentifierSets.get(key) || new Set();
+    if (bulkFilterActive) return bulkMatchKeys.has(key);
     const hasProblems = cardProblemReasons(card).length > 0;
     const hasSignals = cardDataSignals(card).length > 0;
     const hasTask = Boolean(approvalTaskForCard(card, approvalTaskLookup));
-    if (bulkFilterActive && !bulkTokens.some((token) => identifiers.has(token))) {
-      return false;
-    }
     if (issueFilter === "problems" && !hasProblems) {
       return false;
     }
@@ -15122,6 +15150,10 @@ function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workP
 	      }
 	      setWorkPackageOpen(false);
 	      setWorkPackageForm(defaultWorkPackageForm());
+      const count = payload.cardsCount ?? payload.workset?.cards?.length ?? selectedCards.length;
+      const fromList = bulkFilterActive && selectedCards.every(card => bulkMatchKeys.has(cardStableKey(card)));
+      const notice = cardSelectionSummary("Взято в работу", count, fromList ? bulkSelection : {requestedCount: selectedCards.length});
+      onNotice?.(count < selectedCards.length ? `${notice} В рабочий набор входит до 500 карточек.` : notice);
       if (Array.isArray(payload.automaticTasks)) onAutomaticTasksCreated?.(payload.automaticTasks);
       setBatchStatus("created");
     } catch {
@@ -15260,10 +15292,7 @@ function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workP
           </div>
         </div>
         {bulkFilterActive && bulkUnmatchedTokens.length ? (
-          <div className="bulk-card-warning">
-            <strong>Не найдены</strong>
-            <span>{bulkUnmatchedTokens.slice(0, 12).join(", ")}{bulkUnmatchedTokens.length > 12 ? ` и еще ${formatNumber(bulkUnmatchedTokens.length - 12)}` : ""}</span>
-          </div>
+          <div className="bulk-card-warning" role="status">{cardSelectionIssues(bulkSelection)}</div>
         ) : null}
       </div>
 
@@ -22559,6 +22588,9 @@ function ozonPortalSource(identifiers, comment = "") {
 }
 
 function ozonPortalErrorText(errorObject) {
+  if (errorObject.message === "ozon_selected_cards_not_found" && errorObject.payload?.selection) {
+    return cardSelectionSummary("Найдено", 0, errorObject.payload.selection);
+  }
   if (["ozon_sync_timeout", "ozon_sync_limit", "ozon_response_too_large", "ozon_selected_cards_required", "ozon_selected_cards_not_found", "ozon_incomplete_response"].includes(errorObject.message)) return `${ozonSellerErrorText(errorObject)} Кабинет не создан.`;
   if (errorObject.message === "ozon_auth_error") return "Ozon отклонил доступ. Проверьте Client-Id, API-ключ и права на чтение товаров. Кабинет не создан.";
   if (errorObject.message === "invalid_portal_team") return "Проверьте назначенных сотрудников в команде клиента. Кабинет не создан.";
@@ -22622,7 +22654,9 @@ function PortalModal({ mode, users, currentUser, initialContact, initialClientNa
     if (errorObject.message === "wb_selected_cards_required") return "Вставьте артикулы WB (nmID) для выбранных карточек. Кабинет не создан.";
     if (errorObject.message === "wb_selected_cards_invalid") return "Укажите числовые артикулы WB (nmID) или полные ссылки на карточки Wildberries.";
     if (errorObject.message === "wb_selected_cards_limit") return "В одном кабинете можно выбрать до 1000 карточек.";
-    if (errorObject.message === "wb_selected_cards_not_found") return `Не удалось подтвердить выбранные карточки через WB API: ${(errorObject.payload?.missingNmIds || []).join(", ")}. Кабинет не создан.`;
+    if (errorObject.message === "wb_selected_cards_not_found") {
+      return cardSelectionSummary("Найдено", 0, {requestedCount: errorObject.payload?.missingNmIds?.length, missingIds: errorObject.payload?.missingNmIds});
+    }
     if (errorObject.message === "wb_api_error") return `WB API не подключился: ${errorObject.payload?.message || "WB отклонил запрос."}`;
     if (errorObject.message === "store_url_too_long") return "Ссылка или ориентир по магазину слишком длинные. Оставьте ссылку на магазин или первую карточку.";
     if (errorObject.message === "manual_source_too_long") return "Описание первичного источника слишком длинное. Оставьте кратко: таблица, список nmID или комментарий от клиента.";
@@ -22941,7 +22975,9 @@ function mpstatsIntegrationStatusText(integration) {
     verified: "подключен и проверен",
     stored: "ключ сохранен",
     auth_error: "ошибка авторизации",
+    access_error: "доступ отклонён",
     rate_limited: "лимит MPStats",
+    timeout: "нет ответа",
     error: "ошибка проверки",
     missing: "не подключен",
   }[integration?.status] || (connected ? "ключ сохранен" : "не подключен");
@@ -23373,6 +23409,28 @@ function AdminUserRow({ user, canManageUsers, saving, resetting, onSave, onReset
   );
 }
 
+function mpstatsSettingsError(error, fallback) {
+  if (error?.status === 401) return "Сессия истекла. Войдите заново.";
+  if (error?.status === 403) return "Недостаточно прав для изменения подключения MPStats.";
+  if (error?.message === "invalid_mpstats_key") return "Вставьте ключ MPStats целиком, без пробелов внутри.";
+  if (error?.message === "secret_storage_unavailable") return "OptiCards не смог открыть хранилище ключей. Обратитесь к администратору.";
+  if (error?.message === "mpstats_storage_unavailable") return "Хранилище MPStats временно недоступно. Повторите действие.";
+  return fallback;
+}
+
+function mpstatsCheckMessage(result) {
+  switch (result.status) {
+    case "verified": return "Соединение с MPStats работает.";
+    case "missing": return "Введите и сохраните ключ MPStats.";
+    case "auth_error": return "MPStats отклонил ключ (HTTP 401). Проверьте токен в аккаунте MPStats.";
+    case "access_error": return "MPStats отказал в доступе (HTTP 403). Проверьте права ключа в аккаунте MPStats.";
+    case "rate_limited": return "MPStats ответил лимитом запросов (HTTP 429). Проверку можно повторить позже.";
+    case "timeout": return "MPStats не ответил вовремя. Повторите проверку позже.";
+    case "changed": return "Во время проверки ключ был заменён. Проверьте текущий ключ.";
+    default: return result.httpStatus ? `Проверка MPStats завершилась ошибкой HTTP ${result.httpStatus}.` : "Не удалось проверить соединение с MPStats.";
+  }
+}
+
 function SettingsScreen({ users, portals = [], canManage = false, canManageUsers = false, canConfigureBitrix = false, canConfigureWorkflow = false, mpstatsIntegration: initialMpstatsIntegration = null, onMpstatsIntegrationChange, onCreateUser, onUpdateUser, onResetPassword, onUpdatePortalTeam }) {
   const [adminTab, setAdminTab] = useState("users");
   const [mpstatsIntegration, setMpstatsIntegration] = useState(initialMpstatsIntegration);
@@ -23382,6 +23440,9 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
   const [adminStatusLoading, setAdminStatusLoading] = useState(false);
   const [mpstatsKey, setMpstatsKey] = useState("");
   const [mpstatsStatus, setMpstatsStatus] = useState("idle");
+  const [mpstatsFeedback, setMpstatsFeedback] = useState("");
+  const mpstatsRequest = useRef(0);
+  const mpstatsBusy = mpstatsStatus === "saving" || mpstatsStatus === "checking";
   const [mpstatsUsageStatus, setMpstatsUsageStatus] = useState("idle");
   const [newUserForm, setNewUserForm] = useState(defaultNewUserForm);
   const [newUserStatus, setNewUserStatus] = useState("idle");
@@ -23400,15 +23461,16 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
 
   useEffect(() => {
     let active = true;
+    const request = ++mpstatsRequest.current;
     apiRequest("/api/integrations/mpstats")
       .then((payload) => {
-        if (active) {
+        if (active && request === mpstatsRequest.current) {
           setMpstatsIntegration(payload.integration || null);
         }
       })
-      .catch(() => {
-        if (active) {
-          setMpstatsStatus("error");
+      .catch((error) => {
+        if (active && request === mpstatsRequest.current) {
+          setMpstatsFeedback(mpstatsSettingsError(error, "Не удалось загрузить статус MPStats. Ключ можно ввести в это поле."));
         }
       });
     return () => {
@@ -23457,10 +23519,12 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
 
   async function saveMpstatsKey(event) {
     event.preventDefault();
-    if (!canManage || !mpstatsKey.trim()) {
+    if (!canManage || mpstatsBusy || !mpstatsKey.trim()) {
       return;
     }
+    mpstatsRequest.current++;
     setMpstatsStatus("saving");
+    setMpstatsFeedback("");
     try {
       const payload = await apiRequest("/api/integrations/mpstats", {
         method: "POST",
@@ -23471,18 +23535,22 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
         onMpstatsIntegrationChange(payload.integration || null);
       }
       setMpstatsKey("");
-      setMpstatsStatus(payload.ok ? "saved" : payload.status || "error");
+      setMpstatsFeedback("Ключ сохранён. Нажмите «Проверить», чтобы проверить соединение.");
       loadAdminEvents();
-    } catch {
-      setMpstatsStatus("error");
+    } catch (error) {
+      setMpstatsFeedback(mpstatsSettingsError(error, "Не удалось сохранить ключ MPStats. Повторите сохранение."));
+    } finally {
+      setMpstatsStatus("idle");
     }
   }
 
   async function checkMpstatsConnection() {
-    if (!canManage || !mpstatsConnected) {
+    if (!canManage || mpstatsBusy) {
       return;
     }
+    mpstatsRequest.current++;
     setMpstatsStatus("checking");
+    setMpstatsFeedback("");
     try {
       const payload = await apiRequest("/api/integrations/mpstats", {
         method: "POST",
@@ -23492,9 +23560,11 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
       if (onMpstatsIntegrationChange) {
         onMpstatsIntegrationChange(payload.integration || null);
       }
-      setMpstatsStatus(payload.ok ? "verified" : payload.status || "error");
-    } catch {
-      setMpstatsStatus("error");
+      setMpstatsFeedback(mpstatsCheckMessage(payload));
+    } catch (error) {
+      setMpstatsFeedback(mpstatsSettingsError(error, "Не удалось выполнить проверку MPStats. Повторите проверку."));
+    } finally {
+      setMpstatsStatus("idle");
     }
   }
 
@@ -23710,7 +23780,9 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
     verified: "подключение проверено",
     stored: "ключ сохранен",
     auth_error: "ошибка авторизации",
+    access_error: "доступ отклонён",
     rate_limited: "лимит MPStats",
+    timeout: "нет ответа",
     error: "ошибка проверки",
     missing: "не подключен",
   }[mpstatsIntegration?.status] || (mpstatsConnected ? "ключ сохранен" : "не подключен");
@@ -24072,7 +24144,7 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
                     type="password"
                     value={mpstatsKey}
                     onChange={(event) => setMpstatsKey(event.target.value)}
-                    disabled={!canManage}
+                    disabled={!canManage || mpstatsStatus === "saving"}
                     autoComplete="off"
                     placeholder={canManage
                       ? (mpstatsConnected ? "Введите новый ключ, чтобы заменить сохраненный" : "Введите ключ MPStats")
@@ -24088,21 +24160,15 @@ function SettingsScreen({ users, portals = [], canManage = false, canManageUsers
                   </div>
                 ) : null}
                 <div className="panel-actions">
-                  <button className={loadingButtonClass("btn primary", mpstatsStatus === "saving")} type="submit" disabled={!canManage || !mpstatsKey.trim() || mpstatsStatus === "saving"} aria-busy={mpstatsStatus === "saving" || undefined}><Save size={16} />{mpstatsStatus === "saving" ? "Сохраняем ключ" : "Сохранить ключ"}</button>
-                  <button className={loadingButtonClass("btn", mpstatsStatus === "checking")} type="button" disabled={!canManage || !mpstatsConnected || mpstatsStatus === "checking"} onClick={checkMpstatsConnection} aria-busy={mpstatsStatus === "checking" || undefined}><RefreshCw size={16} />{mpstatsStatus === "checking" ? "Проверяем" : "Проверить"}</button>
+                  <button className={loadingButtonClass("btn primary", mpstatsStatus === "saving")} type="submit" disabled={!canManage || !mpstatsKey.trim() || mpstatsBusy} aria-busy={mpstatsStatus === "saving" || undefined}><Save size={16} />{mpstatsStatus === "saving" ? "Сохраняем ключ" : "Сохранить ключ"}</button>
+                  <button className={loadingButtonClass("btn", mpstatsStatus === "checking")} type="button" disabled={!canManage || mpstatsBusy} onClick={checkMpstatsConnection} aria-busy={mpstatsStatus === "checking" || undefined}><RefreshCw size={16} />{mpstatsStatus === "checking" ? "Проверяем" : "Проверить"}</button>
                   <button className={loadingButtonClass("btn", mpstatsUsageStatus === "loading")} type="button" disabled={!canManage || mpstatsUsageStatus === "loading"} onClick={downloadMpstatsUsageReport} aria-busy={mpstatsUsageStatus === "loading" || undefined}>
                     <Download size={16} />{mpstatsUsageStatus === "loading" ? "Готовим журнал" : "Скачать журнал API"}
                   </button>
                 </div>
-                <div className="integration-status">
-                  {mpstatsStatus === "saving" ? "Сохраняем..." : null}
-                  {mpstatsStatus === "checking" ? "Проверяем соединение с MPStats..." : null}
-                  {mpstatsStatus === "saved" ? (mpstatsVerified ? "Ключ сохранен и соединение проверено." : "Ключ сохранен. Поле очищено специально: сам ключ не показываем повторно.") : null}
-                  {mpstatsStatus === "verified" ? "Соединение с MPStats работает." : null}
-                  {mpstatsStatus === "auth_error" ? "MPStats отклонил ключ. Проверьте токен в аккаунте MPStats." : null}
-                  {mpstatsStatus === "rate_limited" ? "MPStats ответил лимитом запросов. Ключ сохранен, проверку можно повторить позже." : null}
-                  {mpstatsStatus === "error" ? "Не удалось обновить статус MPStats." : null}
-                  {!mpstatsStatus || mpstatsStatus === "idle" ? (mpstatsConnected ? (mpstatsVerified ? "MPStats подключен и проверен." : "MPStats ключ сохранен, но соединение еще не проверено.") : "MPStats пока не настроен.") : null}
+                <div className="integration-status" aria-live="polite">
+                  {mpstatsStatus === "saving" ? "Сохраняем ключ…" : mpstatsStatus === "checking" ? "Проверяем соединение с MPStats…" :
+                    mpstatsFeedback || (mpstatsConnected ? (mpstatsVerified ? "MPStats подключен и проверен." : "Ключ сохранён. Нажмите «Проверить», чтобы проверить соединение.") : "MPStats пока не настроен.")}
                   {mpstatsUsageStatus === "done" ? "Журнал MPStats API сформирован." : null}
                   {mpstatsUsageStatus === "error" ? "Не удалось сформировать журнал MPStats API." : null}
                 </div>
