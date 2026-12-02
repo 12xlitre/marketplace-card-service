@@ -25988,7 +25988,38 @@ def workflow_freeze_internal_semantic(db, batch):
                (batch['id'],key,semantic_json([selected,current,removed])))
 
 
+def workflow_retry_semantic_jobs(portal, payload, user):
+  job_ids = payload.get('retryJobIds')
+  if (not isinstance(job_ids, list) or not 1 <= len(job_ids) <= 200
+      or any(not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{32}', value) for value in job_ids)
+      or len(set(job_ids)) != len(job_ids)):
+    raise workflow_error('workflow_cards_required')
+  placeholders = ','.join('?' for _ in job_ids)
+  with semantic_job_connection() as db:
+    db.execute('BEGIN IMMEDIATE')
+    batch = workflow_batch(db, portal, payload.get('batchId'), user, write=True)
+    if batch['kind'] != 'semantic' or batch['status'] != 'partial':
+      raise workflow_error('workflow_version_conflict', 409)
+    matched = db.execute(f"""SELECT COUNT(*) FROM workflow_cards c JOIN semantic_jobs j ON j.id=c.job_id
+      WHERE c.batch_id=? AND c.job_id IN ({placeholders}) AND c.state='failed' AND c.final_json IS NULL
+        AND j.portal_id=? AND j.status='failed' AND j.user_login=?
+        AND j.error NOT IN ('semantic_model_refused','semantic_report_creation_unknown')
+        AND json_extract(j.request_json,'$.workflowBatch')=?""",
+      (batch['id'], *job_ids, portal, batch['created_by'], batch['id'])).fetchone()[0]
+    if matched != len(job_ids):
+      raise workflow_error('workflow_version_conflict', 409)
+    db.execute(f"UPDATE workflow_cards SET state='queued',error='' WHERE batch_id=? AND job_id IN ({placeholders})",
+      (batch['id'], *job_ids))
+    db.execute("UPDATE workflow_batches SET status='collecting',error='',updated_at=CURRENT_TIMESTAMP WHERE id=?", (batch['id'],))
+    workflow_event(db, portal, user, 'task_started', batch['period_id'], batch['id'], retryCardCount=matched)
+    workflow_sync_plan_task(db, batch, 'in_progress')
+  start_workflow_worker()
+  return {'started': True, 'queued': matched}
+
+
 def workflow_start_batch(portal,payload,user):
+  if 'retryJobIds' in payload and payload.get('action') in (None, 'start'):
+    return workflow_retry_semantic_jobs(portal, payload, user)
   with semantic_job_connection() as db:
     db.execute('BEGIN IMMEDIATE')
     batch=workflow_batch(db,portal,payload.get('batchId'),user,write=True)

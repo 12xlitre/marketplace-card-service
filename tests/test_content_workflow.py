@@ -215,6 +215,36 @@ class ContentWorkflowTest(unittest.TestCase):
             returned=db.execute('SELECT body FROM workflow_returns WHERE source_file_id=?',(file_id,)).fetchone()[0]
         self.assertEqual(returned,raw.getvalue())
 
+    def test_selective_semantic_retry_preserves_ready_cards_and_open_review_generation(self):
+        cards = [CARD, {**CARD, 'cardKey':'1002', 'nmID':'1002'}, {**CARD, 'cardKey':'1003', 'nmID':'1003'}]
+        with server.connect_db() as db:
+            db.execute('UPDATE portals SET cards_snapshot_json=? WHERE id=?',(json.dumps(cards),self.ozon))
+        self.plan(self.ozon, cardKeys=['1001','1002','1003'])
+        batch = self.batch(portal=self.ozon)
+        actor = self.users['tech']
+        jobs = [server.semantic_create_job(self.ozon,card,'спрей',self.users['account'],workflow_batch=batch['id']) for card in cards[1:]]
+        with server.connect_db() as db:
+            db.execute("UPDATE workflow_cards SET state='reviewed',final_json=? WHERE batch_id=? AND card_key='1001'",
+                       (json.dumps(FINAL),batch['id']))
+            for job, error in zip(jobs, ('semantic_source_unavailable','semantic_model_unavailable')):
+                db.execute("UPDATE semantic_jobs SET status='failed',error=? WHERE id=?",(error,job['jobId']))
+                db.execute("UPDATE workflow_cards SET state='failed',error=? WHERE job_id=? AND batch_id=?",
+                           (error,job['jobId'],batch['id']))
+            db.execute("UPDATE workflow_batches SET status='partial' WHERE id=?",(batch['id'],))
+            before = [tuple(row) for row in db.execute("SELECT * FROM workflow_cards WHERE batch_id=? AND card_key IN ('1001','1003') ORDER BY card_key",(batch['id'],))]
+        retry = {'batchId':batch['id'],'retryJobIds':[jobs[0]['jobId']]}
+        with self.assertRaises(PermissionError):
+            server.workflow_start_batch(self.ozon,retry,self.users['other'])
+        self.assertEqual(server.workflow_start_batch(self.ozon,retry,actor),{'started':True,'queued':1})
+        with server.connect_db() as db:
+            state = db.execute('SELECT status,generation FROM workflow_batches WHERE id=?',(batch['id'],)).fetchone()
+            self.assertEqual(tuple(state),('collecting',batch['generation']))
+            self.assertEqual(before,[tuple(row) for row in db.execute("SELECT * FROM workflow_cards WHERE batch_id=? AND card_key IN ('1001','1003') ORDER BY card_key",(batch['id'],))])
+        server.workflow_process_batch(batch['id'])
+        with server.connect_db() as db:
+            self.assertEqual([tuple(row) for row in db.execute('SELECT status,error FROM semantic_jobs WHERE id IN (?,?) ORDER BY card_key',
+                tuple(job['jobId'] for job in jobs))],[('queued',''),('failed','semantic_model_unavailable')])
+
     def test_import_rejects_other_task_file_formulas_and_stale_manifest(self):
         from openpyxl import load_workbook
         _,_,file_id=self.reviewed_semantic()
