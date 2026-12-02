@@ -441,6 +441,52 @@ class ContentWorkflowTest(unittest.TestCase):
                 self.assertEqual(exported['status'],'review')
                 self.assertEqual(json.loads(exported['snapshot_json'])['cards']['1001']['final']['selected'][0]['query'],SELECTED['query'])
 
+    def test_new_description_version_uses_only_description_prompt_and_keeps_review_flow(self):
+        for portal in (self.portal, self.ozon):
+            with self.subTest(portal=portal):
+                _,parent,_ = self.reviewed_semantic(portal,review=False)
+                user = self.users['tech']
+                task = server.workflow_content_task(portal,{
+                    'parentId':parent['id'],'requestId':'description-repeat','fields':['description'],
+                },user)['batchId']
+                server.workflow_start_batch(portal,{'batchId':task,'useSavedSemantic':True},user)
+                with server.connect_db() as db:
+                    db.execute("UPDATE workflow_batches SET status='partial' WHERE id=?",(task,))
+                    db.execute("UPDATE workflow_cards SET state='generated',result_json=? WHERE batch_id=?",
+                               (json.dumps({'description':'Прежнее предложение'}),task))
+
+                server.workflow_start_batch(portal,{'batchId':task,'action':'regenerate'},user)
+                expected = 'Спрей — средство от моли.'
+
+                def completion(description):
+                    content = {'description':{'value':description,'reason':'Уточнено назначение'},
+                               'title':{'value':'Другой заголовок'}}
+                    return {'choices':[{'message':{'content':json.dumps(content)}}]},'fixture','openai'
+
+                with patch.object(server,'content_reoptimization_completion',
+                                  side_effect=[completion(CARD['description']),completion(expected)]) as model:
+                    server.workflow_process_batch(task)
+                self.assertEqual(model.call_count,2)
+                messages = model.call_args_list[0].args[0]
+                self.assertIn('Перепиши исходное описание',messages[0]['content'])
+                self.assertNotIn('Подготовь название',messages[0]['content'])
+                self.assertNotIn('Подготовь характеристики',messages[0]['content'])
+                evidence = json.loads(messages[1]['content'])['evidenceBundle']
+                self.assertEqual(evidence['card']['description'],CARD['description'])
+                self.assertEqual(evidence['semanticCore']['selectedKeywords'][0]['query'],SELECTED['query'])
+                self.assertNotIn('titleMaxChars',evidence['constraints'])
+
+                batch = server.workflow_list(portal,user,task)['batch']
+                comparison = server.workflow_content_comparison(portal,task,'1001',user)
+                self.assertEqual((batch['generation'],batch['fields']),(2,['description']))
+                self.assertEqual(batch['cards'][0]['result'],{'description':expected})
+                self.assertEqual(comparison['original'],{'description':CARD['description']})
+                self.assertIn(SELECTED['query'],comparison['reasons']['description'])
+                server.workflow_schedule_task(portal,{'batchId':task,'day':'2026-11-09','minutes':30},user)
+                server.workflow_review_card(portal,{'batchId':task,'cardKey':'1001','generation':2,
+                                                  'content':{'description':expected}},user)
+                self.assertEqual(server.workflow_list(portal,user,task)['batch']['cards'][0]['state'],'reviewed')
+
     def test_saved_semantic_survives_retry_after_source_changes(self):
         self.reviewed_semantic(review=False)
         task=self.batch('content')
