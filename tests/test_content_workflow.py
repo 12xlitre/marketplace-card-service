@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import json
 import os
@@ -486,6 +487,75 @@ class ContentWorkflowTest(unittest.TestCase):
                 server.workflow_review_card(portal,{'batchId':task,'cardKey':'1001','generation':2,
                                                   'content':{'description':expected}},user)
                 self.assertEqual(server.workflow_list(portal,user,task)['batch']['cards'][0]['state'],'reviewed')
+
+    def test_selective_description_retry_versions_only_matching_outputs(self):
+        portal = self.ozon
+        actor = self.users['tech']
+        keys = ['1001', '1002', '1003']
+        cards = [{**CARD, 'cardKey': key, 'nmID': key, 'sku': key} for key in keys]
+        proposals = {'1001': 'Первый текст.\n\nSEO-ключи: средство от моли.',
+                     '1002': 'Проверенный текст без списка.',
+                     '1003': 'Третий текст.\n\nSEO-ключи: спрей от моли.'}
+        semantics = {'final': [SELECTED], 'finalSelection': {'current': [], 'selected': [SELECTED], 'removal': []}}
+        with server.connect_db() as db:
+            db.execute('UPDATE portals SET cards_snapshot_json=? WHERE id=?', (json.dumps(cards), portal))
+            db.executemany('INSERT INTO ozon_semantic_drafts(portal_id,card_key,payload_json) VALUES(?,?,?)',
+                           [(portal, key, json.dumps({'cardKey': key, **semantics})) for key in keys])
+        self.plan(portal, cardKeys=keys, tasks=['semantic_core_collection', 'optimized_description'])
+        batch = self.batch('content', portal)
+        batch_id = batch['id']
+        server.workflow_start_batch(portal, {'batchId': batch_id, 'useSavedSemantic': True}, actor)
+        with server.connect_db() as db:
+            db.execute("UPDATE workflow_batches SET status='review' WHERE id=?", (batch_id,))
+            db.executemany("UPDATE workflow_cards SET state='generated',result_json=? WHERE batch_id=? AND card_key=?",
+                           [(json.dumps({'description': proposals[key]}), batch_id, key) for key in keys])
+        server.workflow_schedule_task(portal, {'batchId': batch_id, 'day': '2026-11-09', 'minutes': 30}, actor)
+        for key in keys[1:]:
+            server.workflow_review_card(portal, {'batchId': batch_id, 'cardKey': key,
+                                                  'content': {'description': proposals[key]}}, actor)
+
+        def retained_state(db):
+            untouched = db.execute("SELECT * FROM workflow_cards WHERE batch_id=? AND card_key='1002'", (batch_id,)).fetchone()
+            drafts = db.execute('SELECT * FROM ozon_card_drafts WHERE portal_id=? ORDER BY card_key', (portal,)).fetchall()
+            frozen = db.execute('SELECT * FROM workflow_content_semantics WHERE batch_id=? ORDER BY card_key', (batch_id,)).fetchall()
+            return tuple(untouched), list(map(tuple, drafts)), list(map(tuple, frozen))
+
+        with server.connect_db() as db:
+            original = server.workflow_batch(db, portal, batch_id, actor, write=True)
+            snapshots = {key: {'card': card, 'content': {'description': proposals[key]}}
+                         for key, card in zip(keys, cards)}
+            file_id = server.workflow_make_file(db, original, 'description', snapshots, actor)
+            retained = retained_state(db)
+        old_file = self.file(file_id)
+        selected = {key: hashlib.sha256(proposals[key].encode('utf-8')).hexdigest() for key in ('1001', '1003')}
+        retry = {'action': 'start', 'batchId': batch_id, 'generation': batch['generation'], 'retryDescriptionCards': selected}
+        with self.assertRaises(PermissionError):
+            server.workflow_start_batch(portal, retry, self.users['other'])
+        with self.assertRaisesRegex(ValueError, 'workflow_version_conflict'):
+            server.workflow_start_batch(portal, {**retry, 'retryDescriptionCards': {**selected, '1003': '0' * 64}}, actor)
+        with server.connect_db() as db:
+            self.assertEqual([row['state'] for row in db.execute('SELECT state FROM workflow_cards WHERE batch_id=? ORDER BY position',
+                                                                 (batch_id,))], ['generated', 'reviewed', 'reviewed'])
+        self.assertEqual(server.workflow_start_batch(portal, retry, actor),
+                         {'started': True, 'queued': 2, 'generation': batch['generation'] + 1})
+        with self.assertRaisesRegex(ValueError, 'workflow_version_conflict'):
+            server.workflow_approve_file(portal, {'fileId': file_id}, self.users['account'])
+        with self.assertRaisesRegex(ValueError, 'workflow_version_conflict'):
+            server.workflow_start_batch(portal, retry, actor)
+        ready = {'draftContent': {'description': 'Обновлённый текст.'}}
+        with patch.object(server, 'build_ozon_content_task_result', return_value=ready) as generate:
+            for _ in range(3):
+                server.workflow_process_batch(batch_id)
+        self.assertEqual([str(call.args[0]['sku']) for call in generate.call_args_list], ['1001', '1003'])
+        with server.connect_db() as db:
+            self.assertEqual(retained_state(db), retained)
+        detail = server.workflow_list(portal, actor, batch_id)['batch']
+        self.assertEqual(detail['status'], 'review')
+        self.assertEqual([card['state'] for card in detail['cards']], ['generated', 'reviewed', 'generated'])
+        self.assertEqual([card['result']['description'] for card in detail['cards']],
+                         ['Обновлённый текст.', proposals['1002'], 'Обновлённый текст.'])
+        self.assertFalse(detail['files'][0]['current'])
+        self.assertEqual(self.file(file_id), old_file)
 
     def test_saved_semantic_survives_retry_after_source_changes(self):
         self.reviewed_semantic(review=False)

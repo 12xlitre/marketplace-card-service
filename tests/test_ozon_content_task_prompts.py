@@ -64,6 +64,36 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     self.assertEqual(model.call_count, 3)
     self.assertEqual(result["value"], preferred)
 
+  def test_in_range_description_with_keyword_footer_is_rewritten_as_prose(self):
+    footer = " Ключевые запросы: стальная подставка, подставка для книг, держатель для книг."
+    contaminated = (self.rewrite_sentence * 22).strip() + footer
+    preferred = (self.rewrite_sentence * 23).strip()
+    self.assertLessEqual(abs(len(contaminated) - len(self.original)), len(self.original) * .1)
+    replies = [
+      description_completion(json.dumps({"description":{"value":contaminated}})),
+      description_completion(json.dumps({"description":{
+        "value":preferred,"reason":"Учтены ключи: стальная подставка и подставка для книг.",
+      }})),
+    ]
+    with patch.object(server, "content_reoptimization_completion", side_effect=replies) as model:
+      result = self.generate_description()
+
+    self.assertEqual(model.call_count,2)
+    repair = json.loads(model.call_args_list[1].args[0][1]["content"])
+    self.assertEqual(repair["draftToEdit"],contaminated)
+    self.assertEqual(repair["cardFacts"]["description"],self.original)
+    self.assertEqual(result["value"],preferred)
+    self.assertIn("Учтены ключи",result["reason"])
+
+  def test_only_keyword_list_replies_never_become_a_generated_description(self):
+    contaminated = (self.rewrite_sentence * 19).strip() + " SEO-ключи: стальная подставка, подставка для книг."
+    reply = description_completion(json.dumps({"description":{"value":contaminated}}))
+    with patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
+      with self.assertRaises(server.ContentTaskDescriptionError) as error:
+        self.generate_description()
+    self.assertEqual(model.call_count,3)
+    self.assertEqual([attempt["keywordList"] for attempt in error.exception.details["attempts"]], ["labelled"] * 3)
+
   def test_overlong_description_is_edited_with_word_limit_instead_of_regenerating_other_fields(self):
     overlong = (self.rewrite_sentence * 32).strip()
     preferred = (self.rewrite_sentence * 23).strip()
