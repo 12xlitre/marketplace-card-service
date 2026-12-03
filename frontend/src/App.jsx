@@ -12383,11 +12383,17 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
         </div> : null}
       </div>
       {semanticCore ? <>
-        <details className="semantic-relevance-group">
+        <details open className="semantic-relevance-group">
           <summary>В работу · {selectedRows.length}</summary>
           <div className="semantic-keyword-list">
             {sortSemanticReviewRows(selectedRows, "Ozon").slice(0, selectedLimit).map((row) => <div className="semantic-keyword selected" key={semanticQueryKey(row)}>
-              <div className="semantic-keyword-main"><strong>{row.query}</strong><em>{row.ozonCount ? `Частота Ozon: ${formatNumber(row.ozonCount)}` : row.source}</em><span>{row.relevanceReason}</span></div>
+              <div className="semantic-keyword-main">
+                <strong>{row.query}</strong>
+                <em>{row.ozonCount ? `Частота Ozon: ${formatNumber(row.ozonCount)}` : row.source}</em>
+                {row.selectionReason ? <span>{row.selectionReason}</span> : null}
+                <span>{row.relevanceReason}</span>
+                {row.relevanceEvidence?.length ? <em>В карточке: «{row.relevanceEvidence[0].quote}»</em> : null}
+              </div>
               <button className="btn mini danger" type="button" disabled={saveDisabled} onClick={() => decideQuery(row, "excluded")}>Исключить</button>
             </div>)}
             {selectedRows.length > selectedLimit ? <button className="btn mini" type="button" onClick={() => setSelectedLimit((value) => value + 100)}>Показать ещё</button> : null}
@@ -12397,7 +12403,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
           <label className="search-field card-search"><Search size={16} /><input aria-label="Поиск по запросам" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Поиск по запросам" /></label>
           <label className="search-field card-search"><input aria-label="Слова исключения" value={excludeWords} onChange={(event) => setExcludeWords(event.target.value)} placeholder="Слова исключения, до 10" /></label>
         </div>
-        <SemanticRelevancePanel core={semanticCore} marketplace="Ozon" selected={selectedRows} existingKeys={new Set(currentRows.map(semanticQueryKey))}
+        <SemanticRelevancePanel core={semanticCore} marketplace="Ozon" selected={selectedRows} selectedShownSeparately existingKeys={new Set(currentRows.map(semanticQueryKey))}
           removalKeys={removalSet} search={search} excludeWords={excludeWords} readOnly={saveDisabled}
           shortlistKey={`${portal?.id}:${cardKey}`}
           onPrepareShortlist={async () => (await apiRequest("/api/semantic-jobs", { method: "POST", body: JSON.stringify({ action: "shortlist", portalId: portal.id, cardKey }) })).semanticCore}

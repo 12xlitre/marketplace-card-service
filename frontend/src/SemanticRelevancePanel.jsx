@@ -7,7 +7,7 @@ const groups = [
   ["irrelevant", "Нерелевантные", "Не входят в СЯ: содержание карточки не подтверждает запрос."],
 ];
 
-export default function SemanticRelevancePanel({ core, marketplace = core?.marketplace, selected = [], existingKeys, removalKeys, search = "", subjectFilter = "", excludeWords = "", readOnly, onInclude, onExclude, onToggleRemoval, formatMeta, shortlistKey, onPrepareShortlist, onChangeShortlist }) {
+export default function SemanticRelevancePanel({ core, marketplace = core?.marketplace, selected = [], selectedShownSeparately = false, existingKeys, removalKeys, search = "", subjectFilter = "", excludeWords = "", readOnly, onInclude, onExclude, onToggleRemoval, formatMeta, shortlistKey, onPrepareShortlist, onChangeShortlist }) {
   const [limits, setLimits] = useState({});
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +32,7 @@ export default function SemanticRelevancePanel({ core, marketplace = core?.marke
   const removal = [...removalKeys].map(query => ({ query }));
   const expanded = expandSemanticShortlist(core, selected, existingKeys, removal);
   const extraCount = expanded ? expanded.selected.filter(row => !selectedKeys.has(relevanceQueryKey(row))).length : 0;
-  const displayGroups = short ? [
+  const displayGroups = (short ? [
     ["relevant", "Релевантные · в работу", "Один вариант каждого смысла. Ручные добавления сохраняются сверх стартового отбора."],
     ["reserve", "Резерв", "Следующие разные запросы. Добавляйте по одному или расширьте отбор кнопкой выше."],
     ["current", "Уже в карточке", "Действующие запросы и позиции остаются в карточке. Они не занимают места среди новых добавлений; словоформы здесь объединены."],
@@ -40,7 +40,7 @@ export default function SemanticRelevancePanel({ core, marketplace = core?.marke
     ["review", "Проверить написание", "Ошибки, ненормальные словоформы и сомнительное написание не включаются автоматически. Исходные запросы сохранены."],
     ["nodemand", "Без прямой частотности", "Данные источника сохранены; для добавления нужна подтверждённая частота своей площадки."],
     ...groups.slice(1),
-  ] : groups;
+  ] : groups).filter(([status]) => !(selectedShownSeparately && short && status === "relevant"));
   async function prepare() {
     const ticket = ++requestVersion.current;
     setPreparing(true); setError("");
@@ -71,6 +71,7 @@ export default function SemanticRelevancePanel({ core, marketplace = core?.marke
       {displayGroups.map(([status, title, hint]) => {
         const all = rows.filter((row) => {
           const key = relevanceQueryKey(row);
+          if (selectedShownSeparately && selectedKeys.has(key)) return false;
           if (!short || ["disputed", "irrelevant"].includes(status)) return row.relevance === status;
           if (row.relevance !== "relevant") return false;
           if (status === "relevant") return selectedKeys.has(key);
