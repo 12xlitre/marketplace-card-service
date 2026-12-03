@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { expandSemanticShortlist, hasSemanticDemand, hasSemanticShortlist, mergeSemanticShortlist, reconcileSemanticRelevance, relevanceQueryKey } from "./semanticRelevance";
+import { expandSemanticShortlist, hasSemanticDemand, hasSemanticShortlist, mergeSemanticShortlist, reconcileSemanticRelevance, relevanceQueryKey, sortSemanticReviewRows } from "./semanticRelevance";
 
 const groups = [
   ["relevant", "Релевантные", "Можно исключить отдельные запросы."],
@@ -7,7 +7,7 @@ const groups = [
   ["irrelevant", "Нерелевантные", "Не входят в СЯ: содержание карточки не подтверждает запрос."],
 ];
 
-export default function SemanticRelevancePanel({ core, selected = [], existingKeys, removalKeys, search = "", subjectFilter = "", excludeWords = "", readOnly, onInclude, onExclude, onToggleRemoval, formatMeta, shortlistKey, onPrepareShortlist, onChangeShortlist }) {
+export default function SemanticRelevancePanel({ core, marketplace = core?.marketplace, selected = [], existingKeys, removalKeys, search = "", subjectFilter = "", excludeWords = "", readOnly, onInclude, onExclude, onToggleRemoval, formatMeta, shortlistKey, onPrepareShortlist, onChangeShortlist }) {
   const [limits, setLimits] = useState({});
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
@@ -89,7 +89,7 @@ export default function SemanticRelevancePanel({ core, selected = [], existingKe
             <summary>{title} · {all.length}</summary>
             <p>{hint}{filtered.length !== all.length ? " По фильтрам: " + filtered.length + "." : ""}</p>
             <div className="semantic-keyword-list">
-              {filtered.slice(0, limit).map((row) => {
+              {sortSemanticReviewRows(filtered, marketplace).slice(0, limit).map((row) => {
                 const key = relevanceQueryKey(row);
                 const existing = existingKeys.has(key);
                 const included = existing ? !removalKeys.has(key) : selectedKeys.has(key);

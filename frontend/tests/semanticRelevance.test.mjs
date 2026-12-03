@@ -1,11 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticRelevanceVersion, semanticJobSelectionState, semanticShortlistVersion, mergeSemanticShortlist, expandSemanticShortlist } from "../src/semanticRelevance.js";
+import { reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticRelevanceVersion, semanticJobSelectionState, semanticShortlistVersion, mergeSemanticShortlist, expandSemanticShortlist, sortSemanticReviewRows } from "../src/semanticRelevance.js";
 
 const relevant = { query: "средство от моли", wbCount: 100, relevance: "relevant" };
 const disputed = { query: "от моли лаванда", ozonCount: 50, relevance: "disputed" };
 const irrelevant = { query: "секции от моли", wbCount: 70, relevance: "irrelevant" };
 const core = { relevanceVersion: semanticRelevanceVersion, allKeywords: [relevant, disputed, irrelevant] };
+
+test("review order follows direct frequency of the marketplace and leaves source order intact", () => {
+  const rows = Object.freeze([
+    { query: "small WB", wbCount: 2, ozonCount: 120, selectionRank: 1 },
+    { query: "large WB", wbCount: "90", ozonCount: 4, selectionRank: 2 },
+    { query: "no WB", wbClusterCount: 2000, ozonCount: 100, selectionRank: 3 },
+    { query: "same WB", wbCount: 90, ozonCount: 0, selectionRank: 4 },
+    { query: "unconfirmed", wbCount: "-", ozonCount: -1, selectionRank: 5 },
+  ]);
+  const keys = items => items.map(row => row.query);
+  assert.deepEqual(keys(sortSemanticReviewRows(rows, "Wildberries")),
+    ["large WB", "same WB", "small WB", "no WB", "unconfirmed"]);
+  assert.deepEqual(keys(sortSemanticReviewRows(rows, "Ozon")),
+    ["small WB", "no WB", "large WB", "same WB", "unconfirmed"]);
+  assert.deepEqual(keys(rows), ["small WB", "large WB", "no WB", "same WB", "unconfirmed"]);
+  assert.deepEqual(rows.map(row => row.selectionRank), [1, 2, 3, 4, 5]);
+});
 
 test("only confirmed relevant queries enter by default, without the former 36-query cap", () => {
   const large = { ...core, allKeywords: Array.from({ length: 80 }, (_, index) => ({ ...relevant, query: relevant.query + index })) };

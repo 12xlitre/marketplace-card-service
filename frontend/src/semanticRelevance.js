@@ -2,6 +2,15 @@ export const semanticRelevanceVersion = "card-relevance-v1";
 export const semanticShortlistVersion = "meaning-shortlist-v1";
 export const hasSemanticShortlist = core => core?.shortlist?.version === semanticShortlistVersion;
 
+export function sortSemanticReviewRows(rows, marketplace = "Wildberries") {
+  const field = marketplace === "Ozon" ? "ozonCount" : "wbCount";
+  const frequency = (row) => {
+    const count = Number(row?.[field]);
+    return Number.isFinite(count) && count > 0 ? count : 0;
+  };
+  return [...rows].sort((a, b) => frequency(b) - frequency(a));
+}
+
 export function semanticShortlistPool(core, existingKeys = new Set(), removal = []) {
   const rows = core?.allKeywords || [];
   const removed = new Set(removal.map(relevanceQueryKey));

@@ -11,7 +11,7 @@ import CardMetrics from "./CardMetrics";
 import ContentWorkflow, {ContentWorkflowSettings, LegacySemanticBatchButton} from "./ContentWorkflow";
 import OzonWorkflowReview from "./OzonWorkflowReview";
 import { ozonWorkflowReviewStatus } from "./workflowPresentation";
-import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState } from "./semanticRelevance";
+import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState, sortSemanticReviewRows } from "./semanticRelevance";
 import { readBrowserValue, writeBrowserValue } from "./browserStorage";
 import { cardDescriptionText } from "./cardDescription";
 import { cardSelectionIssues, cardSelectionSummary, matchWorkflowCards } from "./workflowCardSelection";
@@ -12340,7 +12340,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
             <strong>Ключи в карточке Ozon</strong>
             <span>{formatNumber(currentRows.length)}</span>
           </div>
-          {currentRows.length ? currentRows.map((item) => {
+          {currentRows.length ? sortSemanticReviewRows(currentRows, "Ozon").map((item) => {
             const marked = removalSet.has(semanticQueryKey(item));
             return (
               <div className={`semantic-keyword ${marked ? "remove" : ""}`} key={item.query}>
@@ -12363,7 +12363,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
             <strong>Кандидаты к добавлению</strong>
             <span>{formatNumber(recommendationRows.length)}</span>
           </div>
-          {recommendationRows.length ? recommendationRows.map((item) => {
+          {recommendationRows.length ? sortSemanticReviewRows(recommendationRows, "Ozon").map((item) => {
             const selected = selectedSet.has(semanticQueryKey(item));
             return (
               <div className={`semantic-keyword recommended ${selected ? "selected" : ""}`} key={item.query}>
@@ -12386,7 +12386,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
         <details className="semantic-relevance-group">
           <summary>В работу · {selectedRows.length}</summary>
           <div className="semantic-keyword-list">
-            {selectedRows.slice(0, selectedLimit).map((row) => <div className="semantic-keyword selected" key={semanticQueryKey(row)}>
+            {sortSemanticReviewRows(selectedRows, "Ozon").slice(0, selectedLimit).map((row) => <div className="semantic-keyword selected" key={semanticQueryKey(row)}>
               <div className="semantic-keyword-main"><strong>{row.query}</strong><em>{row.ozonCount ? `Частота Ozon: ${formatNumber(row.ozonCount)}` : row.source}</em><span>{row.relevanceReason}</span></div>
               <button className="btn mini danger" type="button" disabled={saveDisabled} onClick={() => decideQuery(row, "excluded")}>Исключить</button>
             </div>)}
@@ -12397,7 +12397,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
           <label className="search-field card-search"><Search size={16} /><input aria-label="Поиск по запросам" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Поиск по запросам" /></label>
           <label className="search-field card-search"><input aria-label="Слова исключения" value={excludeWords} onChange={(event) => setExcludeWords(event.target.value)} placeholder="Слова исключения, до 10" /></label>
         </div>
-        <SemanticRelevancePanel core={semanticCore} selected={selectedRows} existingKeys={new Set(currentRows.map(semanticQueryKey))}
+        <SemanticRelevancePanel core={semanticCore} marketplace="Ozon" selected={selectedRows} existingKeys={new Set(currentRows.map(semanticQueryKey))}
           removalKeys={removalSet} search={search} excludeWords={excludeWords} readOnly={saveDisabled}
           shortlistKey={`${portal?.id}:${cardKey}`}
           onPrepareShortlist={async () => (await apiRequest("/api/semantic-jobs", { method: "POST", body: JSON.stringify({ action: "shortlist", portalId: portal.id, cardKey }) })).semanticCore}
@@ -22187,7 +22187,7 @@ function SemanticCorePanel({ semanticCore, compact = false, standalone = false, 
         <div>
           <span>{leftListTitle}</span>
           <div className="semantic-keyword-list">
-            {displayedSelectedItems.length ? displayedSelectedItems.slice(0, visibleSelectedLimit).map((item) => (
+            {displayedSelectedItems.length ? sortSemanticReviewRows(displayedSelectedItems).slice(0, visibleSelectedLimit).map((item) => (
               <div className="semantic-keyword selected" key={`selected-${item.query}`}>
                 <div className="semantic-keyword-main">
                   <strong>{item.query}</strong>
@@ -22216,7 +22216,7 @@ function SemanticCorePanel({ semanticCore, compact = false, standalone = false, 
                 ) : null}
               </div>
             ) : null}
-            {displayedCurrentItems.length ? displayedCurrentItems.slice(0, visibleCurrentLimit).map((item) => {
+            {displayedCurrentItems.length ? sortSemanticReviewRows(displayedCurrentItems).slice(0, visibleCurrentLimit).map((item) => {
               const key = semanticQueryKey(item);
               const markedForRemoval = removalKeys.has(key) || metricFilter === "remove";
               const canToggleRemoval = standalone && onToggleRemoveKeyword && (contentKeys.has(key) || positionKeys.has(key) || markedForRemoval);
@@ -22266,7 +22266,7 @@ function SemanticCorePanel({ semanticCore, compact = false, standalone = false, 
         <div>
           <span>Новые запросы MPStats · к добавлению {formatNumber(filteredWorkItems.length)}</span>
           <div className="semantic-keyword-list">
-            {filteredWorkItems.slice(0, visibleWorkLimit).map((item) => (
+            {sortSemanticReviewRows(filteredWorkItems).slice(0, visibleWorkLimit).map((item) => (
               <div className="semantic-keyword recommended" key={`recommended-${item.query}`}>
                 <div className="semantic-keyword-main">
                   <strong>{item.query}</strong>

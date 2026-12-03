@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { sortSemanticReviewRows } from './semanticRelevance';
 
 export const semanticJobActive = job => ['queued', 'collecting', 'classifying', 'saving'].includes(job?.status);
 const messages = {semantic_source_rate_limited:'MPStats ограничил частоту запросов. Продолжите позже.',semantic_source_access_denied:'MPStats не разрешил получить запросы. Проверьте доступ.',semantic_source_unavailable:'Не удалось получить данные MPStats для этой карточки.',semantic_model_rate_limited:'Модель ограничила частоту запросов. Продолжите позже; проверенные части сохранены.',semantic_model_access_denied:'Нет доступа к подключённой модели. Проверьте подключение.',semantic_model_unavailable:'Модель временно недоступна. Проверенные части сохранены.',
@@ -114,7 +115,7 @@ function SemanticSourcePreview({ job }) {
       {pending ? 'Открываем источник…' : `Показать запросы MPStats · ${job.total}`}
     </button> : <>
       <p>Источник MPStats · {source.rows.length} запросов. Проверка релевантности не завершена; этот список автоматически не включается в СЯ.</p>
-      <div className="semantic-keyword-list">{source.rows.slice(0, limit).map(row => <div className="semantic-keyword" key={row.query}>
+      <div className="semantic-keyword-list">{sortSemanticReviewRows(source.rows, job.marketplace).slice(0, limit).map(row => <div className="semantic-keyword" key={row.query}>
         <div className="semantic-keyword-main"><strong>{row.query}</strong>
           <span>Частотность {job.marketplace === 'Ozon' ? 'Ozon' : 'WB'}: {Number(job.marketplace === 'Ozon' ? row.ozonCount : row.wbCount) || 0}</span>
         </div>
