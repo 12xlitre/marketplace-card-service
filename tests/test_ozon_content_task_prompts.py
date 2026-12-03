@@ -64,6 +64,34 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     self.assertEqual(model.call_count, 3)
     self.assertEqual(result["value"], preferred)
 
+  def test_overlong_description_is_edited_with_word_limit_instead_of_regenerating_other_fields(self):
+    overlong = (self.rewrite_sentence * 32).strip()
+    preferred = (self.rewrite_sentence * 23).strip()
+    self.assertGreater(len(overlong), len(self.original) * 1.2)
+    title = {"value": "Стальная подставка для книг", "reason": "Уточнён главный признак."}
+    replies = [
+      description_completion(json.dumps({"title":title,"description":{"value":overlong}})),
+      description_completion(json.dumps({"description":{"value":"Стальная подставка."}})),
+      description_completion(json.dumps({"title":{"value":"Другое название"},"description":{"value":preferred}})),
+    ]
+    with patch.object(server, "content_reoptimization_completion", side_effect=replies) as model:
+      result = server.build_ozon_content_task_result(
+        {"title":"Подставка для книг","description":self.original},
+        [{"query":"на стальной подставке","ozonCount":90}], [], [], ["title","description"],
+      )["draftContent"]
+    self.assertEqual(model.call_count, 3)
+    messages = model.call_args_list[1].args[0]
+    request = json.loads(messages[1]["content"])
+    self.assertEqual(request["draftToShorten"], overlong)
+    self.assertEqual(request["cardFacts"]["description"], self.original)
+    self.assertEqual(request["draftChars"], len(overlong))
+    self.assertLess(request["maxWords"], request["draftWords"])
+    self.assertEqual(request["keepPhrases"], ["на стальной подставке"])
+    self.assertNotIn('"title"', messages[0]["content"])
+    self.assertEqual(model.call_args_list[2].args[0][:2], messages)
+    self.assertEqual(result["description"]["value"], preferred)
+    self.assertEqual(result["title"], title)
+
   def test_description_uses_original_facts_and_is_not_truncated_to_wb_limit(self):
     original = ("Подставка для книг из стали. " * 100).strip()
     generated = ("Стальная подставка удерживает книги. " * 74).strip()
