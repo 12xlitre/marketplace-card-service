@@ -1,10 +1,69 @@
+import json
 import unittest
 from unittest.mock import patch
 
 import server
 
 
+def description_completion(text):
+  return {"choices": [{"message": {"content": text}}]}, "test-model", "test-provider"
+
+
 class OzonContentTaskPromptsTest(unittest.TestCase):
+  original = ("Стальная подставка помогает расставить книги на полке. " * 20).strip()
+  rewrite_sentence = "На стальной подставке удобно разместить книги. "
+
+  def generate_description(self):
+    result = server.build_ozon_content_task_result(
+      {"title": "Стальная подставка для книг", "description": self.original},
+      [{"query": "стальная подставка", "ozonCount": 90}], [], [], ["description"],
+    )
+    return result["draftContent"]["description"]
+
+  def test_description_keeps_closest_usable_reply_after_late_failure(self):
+    shorter = (self.rewrite_sentence * 19).strip()
+    closest = (self.rewrite_sentence * 20).strip()
+    replies = [description_completion(json.dumps({"description": {"value": text}}))
+               for text in (shorter, closest)]
+    self.assertGreater(len(closest), len(self.original) * .8)
+    self.assertLess(len(closest), len(self.original) * .9)
+    for late_failure in (description_completion('Неполный JSON: {'), TimeoutError()):
+      with self.subTest(late_failure=type(late_failure).__name__):
+        with patch.object(server, "content_reoptimization_completion", side_effect=[*replies, late_failure]) as model:
+          result = self.generate_description()
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(result["value"], closest)
+        self.assertIn(str(len(self.original)), result["reason"])
+        self.assertIn(str(len(closest)), result["reason"])
+
+  def test_description_rejects_far_shorter_and_unchanged_replies(self):
+    far_shorter = (self.rewrite_sentence * 13).strip()
+    self.assertLess(len(far_shorter), len(self.original) * .8)
+    for candidate in (far_shorter, self.original):
+      with self.subTest(candidate_chars=len(candidate)):
+        reply = description_completion(json.dumps({"description": {"value": candidate}}))
+        with patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
+          with self.assertRaises(server.ContentTaskDescriptionError) as error:
+            self.generate_description()
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(error.exception.details["sourceChars"], len(self.original))
+        self.assertEqual(error.exception.details["attempts"], [{
+          "rawChars": len(candidate), "cleanChars": len(candidate), "sameAsSource": candidate == self.original,
+        }] * 3)
+
+  def test_description_retries_malformed_reply_and_prefers_later_in_range_text(self):
+    near_miss = (self.rewrite_sentence * 20).strip()
+    preferred = (self.rewrite_sentence * 23).strip()
+    replies = [description_completion('Неполный JSON: {')]
+    replies.extend(description_completion(json.dumps({"description": {"value": text}}))
+                   for text in (near_miss, preferred))
+
+    with patch.object(server, "content_reoptimization_completion", side_effect=replies) as model:
+      result = self.generate_description()
+
+    self.assertEqual(model.call_count, 3)
+    self.assertEqual(result["value"], preferred)
+
   def test_description_uses_original_facts_and_is_not_truncated_to_wb_limit(self):
     original = ("Подставка для книг из стали. " * 100).strip()
     generated = ("Стальная подставка удерживает книги. " * 74).strip()
