@@ -25172,7 +25172,12 @@ WORKFLOW_FIELDS = {'optimized_product_title': ['title'], 'optimized_characterist
                    'optimized_description': ['description'], 'content': ['title', 'characteristics', 'description']}
 WORKFLOW_SEMANTIC = {'semantic_core_collection', 'semantic'}
 WORKFLOW_SEMANTIC_LAYOUT_VERSION = 4
+WORKFLOW_CONTENT_LAYOUT_VERSION = 3
 WORKFLOW_SEMANTIC_COMMENT_HEADER = 'коммент/требуется уточнение'
+WORKFLOW_CONTENT_FILE_FIELDS = {
+  'title': {'title'}, 'description': {'description'}, 'characteristics': {'characteristics'},
+  'main': {'title', 'characteristics'},
+}
 WORKFLOW_SMTP = 'client-workflow-smtp'
 WORKFLOW_WORKERS = {}
 WORKFLOW_WORKERS_LOCK = threading.Lock()
@@ -25491,11 +25496,19 @@ def workflow_revise_plan(portal, payload, user):
           db.execute('UPDATE workflow_batches SET semantic_file_id=? WHERE id=?',(source['id'],target))
           new_batch=dict(db.execute('SELECT * FROM workflow_batches WHERE id=?',(target,)).fetchone())
           latest={}
-          for file in db.execute('SELECT * FROM workflow_files WHERE batch_id=? ORDER BY version DESC',(previous['id'],)):
+          for file in db.execute("""SELECT * FROM workflow_files WHERE batch_id=?
+            AND json_extract(snapshot_json,'$.generation')=? ORDER BY version DESC""",(previous['id'],previous['generation'])):
             latest.setdefault(file['kind'],file)
-          for kind,file in latest.items():
-            if file['status']=='approved': workflow_make_file(db,new_batch,kind,json.loads(file['snapshot_json'])['cards'],user,'approved')
-          if latest and all(f['status']=='approved' for f in latest.values()): workflow_sync_status(db,new_batch)
+          kinds = workflow_export_kinds(new_batch)
+          copied = set()
+          for kind in kinds:
+            file = latest.get(kind)
+            if file is None and kind in WORKFLOW_CONTENT_FILE_FIELDS['main']:
+              file = latest.get('main')
+            if file is not None and file['status']=='approved':
+              workflow_make_file(db,new_batch,kind,json.loads(file['snapshot_json'])['cards'],user,'approved')
+              copied.add(kind)
+          if copied and copied == set(kinds): workflow_sync_status(db,new_batch)
       for slot in db.execute('SELECT * FROM workflow_schedule WHERE batch_id=?',(previous['id'],)).fetchall():
         if same_scope and start<=slot['day']<=end:
           db.execute('UPDATE workflow_schedule SET batch_id=? WHERE id=?',(target,slot['id']));moved+=1
@@ -26245,6 +26258,8 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
     guide.append([WORKFLOW_SEMANTIC_COMMENT_HEADER,'Запишите замечание или вопрос в строке с нужным ключом. Для выделения ячеек используйте заливку.'])
     guide.append(['Обоснование','Объяснение и цитата «В карточке» сохранены из сервиса.'])
     guide.append(['Позиции','Пустые колонки означают, что позиции не получены или не найдены за период. Позиции другого товара или периода не подставляются.'])
+  else:
+    guide.append([WORKFLOW_SEMANTIC_COMMENT_HEADER,'Запишите замечание или вопрос в нужной строке. Для выделения ячеек используйте заливку.'])
   manifest = book.create_sheet('_OptiCards')
   manifest.append([file_id,batch['id'],batch['generation'],kind,version])
   manifest.sheet_state='veryHidden'
@@ -26275,14 +26290,17 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
         ])
       editable={7,10,11}
     else:
-      sheet.append(['Карточка','Раздел','Поле','Было','Предложено','Согласовано'])
+      sheet.append(['Карточка','Раздел','Поле','Было','Предложено','Согласовано',WORKFLOW_SEMANTIC_COMMENT_HEADER])
       content=item['content'];original=item['card']
-      if kind=='main' and 'title' in content: rows.append([key,'title','Наименование',original.get('title') or '',content['title'],'Нет' if item.get('agreements',{}).get('title:Наименование') is False else 'Да'])
-      if kind=='main' and 'characteristics' in content:
+      if 'title' in content: rows.append([key,'title','Наименование',original.get('title') or '',content['title']])
+      if 'characteristics' in content:
         old={r['name']: ', '.join(r.get('values') or []) for r in audit_card_characteristics(original)}
-        for char in content['characteristics']: rows.append([key,'characteristics',char['name'],old.get(char['name'],''),char['value'],'Нет' if item.get('agreements',{}).get('characteristics:'+char['name']) is False else 'Да'])
-      if kind=='description' and 'description' in content: rows.append([key,'description','Описание',original.get('description') or '',content['description'],'Нет' if item.get('agreements',{}).get('description:Описание') is False else 'Да'])
-      editable={5,6}
+        for char in content['characteristics']: rows.append([key,'characteristics',char['name'],old.get(char['name'],''),char['value']])
+      if 'description' in content: rows.append([key,'description','Описание',original.get('description') or '',content['description']])
+      for row in rows:
+        field = f'{row[1]}:{row[2]}'
+        row.extend(['Нет' if item.get('agreements',{}).get(field) is False else 'Да',item.get('comments',{}).get(field,'')])
+      editable={5,6,7}
     for row in rows:
       sheet.append([str(v) if isinstance(v,(dict,list)) else v for v in row])
     for row in sheet:
@@ -26305,15 +26323,16 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
     if kind=='semantic':
       import textwrap
       widths=[42,42,22,42,24,64,22,42,54,22,44]
-      sheet.protection.formatCells=False
       for column,width in enumerate(widths,1):sheet.column_dimensions[get_column_letter(column)].width=width
       sheet.row_dimensions[1].height=84
       for row in sheet.iter_rows(min_row=2):
         lines=max(sum(max(1,len(textwrap.wrap(part,width=max(8,widths[cell.column-1]-4)))) for part in str(cell.value or '').split('\n')) for cell in row)
         sheet.row_dimensions[row[0].row].height=min(409,max(30,lines*16+6))
     if kind=='description': sheet.column_dimensions['E'].width=85;sheet.column_dimensions['D'].width=70
+    if kind!='semantic': sheet.column_dimensions['G'].width=44
     sheet.freeze_panes='A2';sheet.auto_filter.ref=sheet.dimensions;sheet.protection.sheet=True
     sheet.sheet_view.showGridLines=False;sheet.protection.formatColumns=False;sheet.protection.formatRows=False
+    sheet.protection.formatCells=False
     choice=DataValidation(type='list',formula1='"Да,Нет"')
     sheet.add_data_validation(choice)
     for column in ([7,10] if kind=='semantic' else [6]): choice.add(get_column_letter(column)+'2:'+get_column_letter(column)+str(max(2,sheet.max_row)))
@@ -26325,21 +26344,42 @@ def workflow_workbook(file_id, batch, kind, version, snapshots):
   return buffer.getvalue()
 
 
+def workflow_export_kinds(batch, current_kinds=()):
+  if batch['kind']=='semantic': return ['semantic']
+  fields = set(json.loads(batch['fields_json']))
+  kinds = [kind for kind in ('title','description','characteristics') if kind in fields]
+  if 'main' in current_kinds:
+    # Keep an already-issued workbook usable for this generation.
+    kinds = ['main'] + [kind for kind in kinds if kind not in WORKFLOW_CONTENT_FILE_FIELDS['main']]
+  return kinds
+
+
 def workflow_kind_snapshot(kind,snapshots):
   if kind=='semantic': return snapshots
-  fields={'title','characteristics'} if kind=='main' else {'description'}
-  return {key:{**item,'content':{field:value for field,value in item['content'].items() if field in fields},
-               **({'agreements':{k:v for k,v in item['agreements'].items() if k.split(':',1)[0] in fields}} if item.get('agreements') else {})} for key,item in snapshots.items()}
+  fields = WORKFLOW_CONTENT_FILE_FIELDS[kind]
+  filtered = {}
+  for key,item in snapshots.items():
+    filtered[key] = {**item,'content':{field:value for field,value in item['content'].items() if field in fields}}
+    for metadata in ('agreements','comments'):
+      if metadata in item:
+        filtered[key][metadata] = {k:v for k,v in item[metadata].items() if k.split(':',1)[0] in fields}
+  return filtered
 
 
 def workflow_make_file(db, batch, kind, snapshots, user, status='review'):
   snapshots=workflow_kind_snapshot(kind,snapshots)
+  if kind!='semantic' and status=='approved':
+    for item in snapshots.values():
+      # An explicit acceptance also closes rows previously marked for rework.
+      item.pop('agreements',None)
   version = db.execute('SELECT COALESCE(MAX(version),0)+1 FROM workflow_files WHERE batch_id=? AND kind=?',(batch['id'],kind)).fetchone()[0]
   file_id=uuid.uuid4().hex
   marketplace=db.execute('SELECT marketplace FROM portals WHERE id=?',(batch['portal_id'],)).fetchone()[0]
   body=workflow_workbook(file_id,{**batch,'marketplace':marketplace},kind,version,snapshots)
-  name={'semantic':'СЯ','main':'Наименования-характеристики','description':'Описания'}[kind]+'_'+batch['id'][:8]+'_v'+str(version)+'.xlsx'
-  snapshot={'generation':batch['generation'],'cards':snapshots,'layoutVersion':WORKFLOW_SEMANTIC_LAYOUT_VERSION if kind=='semantic' else 2}
+  label = {'semantic':'СЯ','main':'Наименования-характеристики','title':'Заголовки',
+           'description':'Описания','characteristics':'Характеристики'}[kind]
+  name = label+'_'+batch['id'][:8]+'_v'+str(version)+'.xlsx'
+  snapshot={'generation':batch['generation'],'cards':snapshots,'layoutVersion':WORKFLOW_SEMANTIC_LAYOUT_VERSION if kind=='semantic' else WORKFLOW_CONTENT_LAYOUT_VERSION}
   db.execute('INSERT INTO workflow_files(id,portal_id,period_id,batch_id,kind,version,status,name,sha256,body,snapshot_json,created_by,approved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
              (file_id,batch['portal_id'],batch['period_id'],batch['id'],kind,version,status,name,hashlib.sha256(body).hexdigest(),body,semantic_json(snapshot),user_login_value(user),utc_now().isoformat() if status=='approved' else None))
   workflow_event(db,batch['portal_id'],user,'file_created',batch['period_id'],batch['id'],fileId=file_id,kind=kind,version=version)
@@ -26353,7 +26393,9 @@ def workflow_export_files(portal, payload, user):
     rows=db.execute('SELECT * FROM workflow_cards WHERE batch_id=? ORDER BY position',(batch['id'],)).fetchall()
     if not rows or any(r['state']!='reviewed' for r in rows): raise workflow_error('workflow_review_all_cards')
     if batch['status']=='cancelled': raise workflow_error('workflow_task_closed',409)
-    kinds=['semantic'] if batch['kind']=='semantic' else [kind for kind,fields in [('main',{'title','characteristics'}),('description',{'description'})] if fields & set(json.loads(batch['fields_json']))]
+    current_kinds = {row[0] for row in db.execute("""SELECT DISTINCT kind FROM workflow_files WHERE batch_id=?
+      AND json_extract(snapshot_json,'$.generation')=?""",(batch['id'],batch['generation']))}
+    kinds = workflow_export_kinds(batch,current_kinds)
     if not kinds: raise workflow_error('workflow_no_files')
     snapshots={r['card_key']:{'card':json.loads(r['snapshot_json']),**({'final':json.loads(r['final_json'])} if batch['kind']=='semantic' else {'content':json.loads(r['result_json'])})} for r in rows}
     ids=[]
@@ -26366,10 +26408,14 @@ def workflow_export_files(portal, payload, user):
         ids.append(existing[0])
       else:
         previous=db.execute('SELECT * FROM workflow_files WHERE batch_id=? AND kind=? ORDER BY version DESC LIMIT 1',(batch['id'],kind)).fetchone()
+        if previous is None and kind in WORKFLOW_CONTENT_FILE_FIELDS['main']:
+          previous=db.execute("SELECT * FROM workflow_files WHERE batch_id=? AND kind='main' ORDER BY version DESC LIMIT 1",(batch['id'],)).fetchone()
         prior=json.loads(previous['snapshot_json'])['cards'] if previous else {}
         comparable=lambda values:{k:{'card':v['card'],'content':v.get('content'),'final':v.get('final')} for k,v in values.items()}
+        if prior and kind!='semantic': prior=workflow_kind_snapshot(kind,prior)
         unchanged=previous and previous['status']=='approved' and comparable(prior)==comparable(workflow_kind_snapshot(kind,snapshots))
-        ids.append(workflow_make_file(db,batch,kind,snapshots,user,'approved' if unchanged else 'review'))
+        approved_content = unchanged and kind!='semantic'
+        ids.append(workflow_make_file(db,batch,kind,prior if approved_content else snapshots,user,'approved' if unchanged else 'review'))
     db.execute("UPDATE workflow_batches SET status='account_review',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('review','partial','changes_requested','account_review')",(batch['id'],))
     if all(db.execute('SELECT status FROM workflow_files WHERE id=?',(key,)).fetchone()[0]=='approved' for key in ids): workflow_sync_status(db,batch)
   return {'fileIds':ids}
@@ -26417,6 +26463,8 @@ def workflow_import_preview(db, file, batch, snapshot, encoded):
     editable={7,10} if file['kind']=='semantic' else {5,6}
     if file['kind']=='semantic' and expected.max_column>=11 and expected['K1'].value==WORKFLOW_SEMANTIC_COMMENT_HEADER:
       editable.add(11)
+    if file['kind']!='semantic' and expected.max_column>=7 and expected['G1'].value==WORKFLOW_SEMANTIC_COMMENT_HEADER:
+      editable.add(7)
     for row in range(1,expected.max_row+1):
       for col in range(1,expected.max_column+1):
         value=sheet.cell(row,col).value;before=expected.cell(row,col).value
@@ -26437,7 +26485,10 @@ def workflow_import_preview(db, file, batch, snapshot, encoded):
         if decision not in ('да','нет'): raise workflow_error('workflow_decision_required')
         if decision=='нет': rejected=True
         section=expected.cell(row,2).value;field=expected.cell(row,3).value
-        cards[key].setdefault('agreements',{})[section+':'+str(field)]=decision=='да'
+        field_key = section+':'+str(field)
+        cards[key].setdefault('agreements',{})[field_key]=decision=='да'
+        if 7 in editable:
+          cards[key].setdefault('comments',{})[field_key]=audit_str(sheet.cell(row,7).value,7000)
         value=audit_str(sheet.cell(row,5).value,7000)
         if not value: raise workflow_error('invalid_content')
         if section=='characteristics':
@@ -26453,12 +26504,23 @@ def workflow_import_preview(db, file, batch, snapshot, encoded):
 
 
 def workflow_sync_status(db, batch):
-  files=db.execute('SELECT * FROM workflow_files WHERE batch_id=? AND json_extract(snapshot_json,\'$.generation\')=? ORDER BY version DESC',(batch['id'],batch['generation'])).fetchall()
+  files=db.execute("""SELECT kind,status,snapshot_json FROM workflow_files
+    WHERE batch_id=? AND json_extract(snapshot_json,'$.generation')=? ORDER BY version DESC""",(batch['id'],batch['generation']))
   latest={}
   for file in files: latest.setdefault(file['kind'],file)
-  required={'semantic'} if batch['kind']=='semantic' else {kind for kind,fields in [('main',{'title','characteristics'}),('description',{'description'})] if fields & set(json.loads(batch['fields_json']))}
+  required=set(workflow_export_kinds(batch,latest))
   done=bool(required) and required==set(latest) and all(f['status']=='approved' for f in latest.values())
   status='approved' if done else 'changes_requested' if any(f['status']=='changes_requested' for f in latest.values()) else 'client_review'
+  if batch['kind']=='content' and required==set(latest):
+    rejected_cards = {
+      key for file in latest.values() if file['status']=='changes_requested'
+      for key,item in json.loads(file['snapshot_json'])['cards'].items()
+      if any(accepted is False for accepted in item.get('agreements',{}).values())
+    }
+    for row in db.execute("SELECT card_key,state FROM workflow_cards WHERE batch_id=? AND state IN ('reviewed','generated')",(batch['id'],)).fetchall():
+      state = 'generated' if row['card_key'] in rejected_cards else 'reviewed'
+      if state != row['state']:
+        db.execute('UPDATE workflow_cards SET state=? WHERE batch_id=? AND card_key=?',(state,batch['id'],row['card_key']))
   db.execute('UPDATE workflow_batches SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(status,batch['id']))
   workflow_sync_plan_task(db,batch,'done' if done else 'in_progress' if status=='changes_requested' else 'review')
 
@@ -26496,7 +26558,7 @@ def workflow_approve_file(portal,payload,user,edited=False,preview_only=False):
           db.execute('UPDATE workflow_cards SET final_json=? WHERE batch_id=? AND card_key=?',(semantic_json(item['final']),batch['id'],key))
         else:
           latest_content=json.loads(db.execute('SELECT result_json FROM workflow_cards WHERE batch_id=? AND card_key=?',(batch['id'],key)).fetchone()[0] or '{}')
-          db.execute("UPDATE workflow_cards SET result_json=?,state=? WHERE batch_id=? AND card_key=?",(semantic_json({**latest_content,**item['content']}),'generated' if preview['rejected'] else 'reviewed',batch['id'],key))
+          db.execute('UPDATE workflow_cards SET result_json=? WHERE batch_id=? AND card_key=?',(semantic_json({**latest_content,**item['content']}),batch['id'],key))
     else:
       file_id=file['id']
       db.execute("UPDATE workflow_files SET status='approved',approved_at=? WHERE id=?",(utc_now().isoformat(),file_id))

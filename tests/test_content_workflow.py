@@ -296,12 +296,13 @@ class ContentWorkflowTest(unittest.TestCase):
         server.workflow_review_card(self.portal,{'batchId':batch['id'],'cardKey':'1001','content':card['result']},self.users['tech'])
         self.assertEqual(server.workflow_content_comparison(self.portal,batch['id'],'1001',self.users['tech'])['reasons'],{'description':'Указано применение'})
         files=server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['tech'])['fileIds']
-        self.assertEqual({self.file(f)['kind'] for f in files},{'main','description'})
+        self.assertEqual([self.file(f)['kind'] for f in files],['title','description','characteristics'])
         for file_id in files:
             self.assertNotIn('_generationReasons',json.loads(self.file(file_id)['snapshot_json'])['cards']['1001']['content'])
-        server.workflow_approve_file(self.portal,{'fileId':files[0]},self.users['account'])
-        self.assertNotEqual(self.batch('content')['status'],'approved')
-        server.workflow_approve_file(self.portal,{'fileId':files[1]},self.users['account'])
+        for file_id in files[:-1]:
+            server.workflow_approve_file(self.portal,{'fileId':file_id},self.users['account'])
+            self.assertNotEqual(self.batch('content')['status'],'approved')
+        server.workflow_approve_file(self.portal,{'fileId':files[-1]},self.users['account'])
         self.assertEqual(self.batch('content')['status'],'approved')
 
     def test_ozon_batch_uses_same_task_approval_contract(self):
@@ -357,6 +358,7 @@ class ContentWorkflowTest(unittest.TestCase):
             server.save_ozon_card_draft(self.ozon,{**initial['draft'],'expectedRevision':initial['revision']},specialist)
         server.workflow_review_card(self.ozon,{'batchId':batch['id'],'cardKey':'1002','content':{'title':'Второе имя'}},specialist)
         [file_id]=server.workflow_export_files(self.ozon,{'batchId':batch['id']},specialist)['fileIds']
+        self.assertEqual(self.file(file_id)['kind'],'title')
         cards=json.loads(self.file(file_id)['snapshot_json'])['cards']
         self.assertEqual(cards['1001']['content'],{'title':'Проверенное имя'})
         self.assertEqual(cards['1002']['content'],{'title':'Второе имя'})
@@ -633,16 +635,23 @@ class ContentWorkflowTest(unittest.TestCase):
         self.assertEqual(row['status'],'uncertain')
         self.assertNotIn('secret provider',row['error'])
 
-    def content_files(self):
-        plan,_,file_id=self.reviewed_semantic()
-        server.workflow_approve_file(self.portal,{'fileId':file_id},self.users['account'])
-        self.approve_plan(plan)
-        batch=self.batch('content')
-        server.workflow_schedule_task(self.portal,{'batchId':batch['id'],'day':'2026-11-09','minutes':30},self.users['tech'])
+    def content_files(self, portal=None, *, legacy=False):
+        portal=portal or self.portal
+        plan,_,file_id=self.reviewed_semantic(portal)
+        server.workflow_approve_file(portal,{'fileId':file_id},self.users['account'])
+        self.approve_plan(plan,portal)
+        batch=self.batch('content',portal)
+        server.workflow_schedule_task(portal,{'batchId':batch['id'],'day':'2026-11-09','minutes':30},self.users['tech'])
+        proposal={'title':'Название','description':'Описание','characteristics':[{'name':'Форма','value':'спрей'}]}
         with server.connect_db() as db:
             db.execute("UPDATE workflow_batches SET status='review',semantic_file_id=? WHERE id=?",(file_id,batch['id']))
-            db.execute("UPDATE workflow_cards SET state='reviewed',result_json=? WHERE batch_id=?",(json.dumps({'title':'Название','description':'Описание','characteristics':[{'name':'Форма','value':'спрей'}]}),batch['id']))
-        files=server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['tech'])['fileIds']
+            db.execute("UPDATE workflow_cards SET state='reviewed',result_json=? WHERE batch_id=?",(json.dumps(proposal),batch['id']))
+            if legacy:
+                original=server.workflow_batch(db,portal,batch['id'],self.users['tech'])
+                snapshots={'1001':{'card':CARD,'content':proposal}}
+                return plan,batch,{kind:server.workflow_make_file(db,original,kind,snapshots,self.users['tech'])
+                                   for kind in ('main','description')}
+        files=server.workflow_export_files(portal,{'batchId':batch['id']},self.users['tech'])['fileIds']
         return plan,batch,{self.file(f)['kind']:f for f in files}
 
     def returned(self,file_id,cell,value):
@@ -654,29 +663,130 @@ class ContentWorkflowTest(unittest.TestCase):
         preview=server.workflow_approve_file(self.portal,payload,self.users['account'],True,True)
         return server.workflow_approve_file(self.portal,{**payload,'previewHash':preview['hash']},self.users['account'],True)
 
-    def test_client_edits_to_two_files_merge_without_overwriting_other_sections(self):
+    def test_content_approval_files_allow_feedback_and_fill_by_section_on_both_marketplaces(self):
+        from openpyxl import load_workbook
+        from openpyxl.styles import PatternFill
+
+        headers = ['Карточка', 'Раздел', 'Поле', 'Было', 'Предложено', 'Согласовано', 'коммент/требуется уточнение']
+        names = {'title': 'Заголовки', 'description': 'Описания', 'characteristics': 'Характеристики'}
+        for portal in (self.portal, self.ozon):
+            with self.subTest(portal=portal):
+                _, batch, files = self.content_files(portal)
+                self.assertEqual(list(files), list(names))
+                for kind, file_id in files.items():
+                    file = self.file(file_id)
+                    self.assertTrue(file['name'].startswith(names[kind] + '_'))
+                    workbook = load_workbook(io.BytesIO(file['body']))
+                    sheet = workbook[workbook['_OptiCards']['A2'].value]
+                    self.assertEqual([cell.value for cell in sheet[1]], headers)
+                    self.assertEqual([row[0].value for row in sheet['B2:B' + str(sheet.max_row)]], [kind])
+                    self.assertTrue(sheet.protection.sheet)
+                    self.assertFalse(sheet.protection.formatCells)
+                    self.assertTrue(sheet['D2'].protection.locked)
+                    self.assertFalse(sheet['E2'].protection.locked)
+                    self.assertFalse(sheet['F2'].protection.locked)
+                    self.assertFalse(sheet['G2'].protection.locked)
+
+                file_id = files['description']
+                workbook = load_workbook(io.BytesIO(self.file(file_id)['body']))
+                sheet = workbook[workbook['_OptiCards']['A2'].value]
+                feedback = 'Уточните способ применения.'
+                sheet['F2'] = 'Нет'
+                sheet['G2'] = feedback
+                sheet['G2'].fill = PatternFill('solid', fgColor='FFD966')
+                returned = io.BytesIO()
+                workbook.save(returned)
+                payload = {'fileId': file_id, 'body': base64.b64encode(returned.getvalue()).decode()}
+                preview = server.workflow_approve_file(portal, payload, self.users['account'], True, True)
+                self.assertTrue(preview['rejected'])
+                self.assertEqual({change['column']: change['after'] for change in preview['changes']}, {6: 'Нет', 7: feedback})
+                accepted = server.workflow_approve_file(portal, {**payload, 'previewHash': preview['hash']}, self.users['account'], True)
+                successor = self.file(accepted['fileId'])
+                self.assertEqual(successor['status'], 'changes_requested')
+                successor_book = load_workbook(io.BytesIO(successor['body']))
+                successor_sheet = successor_book[successor_book['_OptiCards']['A2'].value]
+                self.assertEqual((successor_sheet['F2'].value, successor_sheet['G2'].value), ('Нет', feedback))
+                self.assertFalse(successor_sheet.protection.formatCells)
+                self.assertEqual(self.batch('content', portal)['status'], 'changes_requested')
+
+    def test_preexisting_combined_approval_file_can_be_returned_in_its_original_layout(self):
+        from openpyxl import load_workbook
+
+        _, batch, files = self.content_files(legacy=True)
+        original = self.file(files['main'])
+        snapshot = json.loads(original['snapshot_json'])
+        snapshot['layoutVersion'] = 2
+        workbook = load_workbook(io.BytesIO(original['body']))
+        sheet = workbook[workbook['_OptiCards']['A2'].value]
+        if sheet.max_column > 6:
+            sheet.delete_cols(7, sheet.max_column - 6)
+        sheet.protection.formatCells = True
+        legacy = io.BytesIO()
+        workbook.save(legacy)
+        legacy_bytes = legacy.getvalue()
+        with server.connect_db() as db:
+            db.execute('UPDATE workflow_files SET body=?,snapshot_json=?,sha256=? WHERE id=?',
+                       (legacy_bytes,json.dumps(snapshot),hashlib.sha256(legacy_bytes).hexdigest(),original['id']))
+        file_ids = server.workflow_export_files(self.portal, {'batchId': batch['id']}, self.users['tech'])['fileIds']
+        self.assertIn(files['main'], file_ids)
+        self.assertEqual({self.file(file_id)['kind'] for file_id in file_ids}, {'main', 'description'})
+        returned = self.returned(files['main'], 'E2', 'Название с правкой клиента')
+        self.assertEqual(self.file(files['main'])['body'], legacy_bytes)
+        self.assertEqual(self.file(returned['fileId'])['kind'], 'main')
+        self.assertEqual(self.file(returned['fileId'])['status'], 'approved')
+        self.returned(files['description'], 'F2', 'Нет')
+        before = server.workflow_list(self.portal, self.users['tech'], batch['id'])['batch']
+        content = {**before['cards'][0]['result'], 'description': 'Описание с правкой клиента'}
+        server.workflow_review_card(self.portal, {'batchId': batch['id'], 'cardKey': '1001', 'content': content}, self.users['tech'])
+        file_ids = server.workflow_export_files(self.portal, {'batchId': batch['id']}, self.users['tech'])['fileIds']
+        sections = {self.file(file_id)['kind']: self.file(file_id) for file_id in file_ids}
+        self.assertEqual(list(sections), ['title', 'description', 'characteristics'])
+        self.assertEqual(sections['title']['status'], 'approved')
+        self.assertEqual(sections['characteristics']['status'], 'approved')
+        self.assertEqual(sections['description']['status'], 'review')
+        server.workflow_approve_file(self.portal, {'fileId': sections['description']['id']}, self.users['account'])
+        detail = server.workflow_list(self.portal, self.users['tech'], batch['id'])['batch']
+        self.assertEqual(detail['status'], 'approved')
+        self.assertEqual(detail['cards'][0]['result']['title'], 'Название с правкой клиента')
+
+    def test_client_edits_to_section_files_merge_without_overwriting_other_sections(self):
         _,batch,files=self.content_files()
-        main=self.returned(files['main'],'E2','Принятое наименование')
+        title=self.returned(files['title'],'E2','Принятое наименование')
         description=self.returned(files['description'],'E2','Принятое описание')
+        self.returned(files['characteristics'],'E2','аэрозоль')
         detail=server.workflow_list(self.portal,self.users['tech'],batch['id'])['batch']
         self.assertEqual(detail['cards'][0]['result']['title'],'Принятое наименование')
         self.assertEqual(detail['cards'][0]['result']['description'],'Принятое описание')
+        self.assertEqual(detail['cards'][0]['result']['characteristics'],[{'name':'Форма','value':'аэрозоль'}])
         self.assertEqual(detail['status'],'approved')
-        self.assertEqual(set(json.loads(self.file(main['fileId'])['snapshot_json'])['cards']['1001']['content']),{'title','characteristics'})
+        self.assertEqual(set(json.loads(self.file(title['fileId'])['snapshot_json'])['cards']['1001']['content']),{'title'})
         self.assertEqual(set(json.loads(self.file(description['fileId'])['snapshot_json'])['cards']['1001']['content']),{'description'})
-        with server.connect_db() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM workflow_returns').fetchone()[0],2)
+        with server.connect_db() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM workflow_returns').fetchone()[0],3)
+
+    def test_returning_sibling_section_keeps_rejected_card_in_review(self):
+        _,batch,files=self.content_files()
+        self.returned(files['title'],'F2','Нет')
+        self.returned(files['description'],'E2','Принятое описание')
+        detail=server.workflow_list(self.portal,self.users['tech'],batch['id'])['batch']
+        self.assertEqual(detail['status'],'changes_requested')
+        self.assertEqual(detail['cards'][0]['state'],'generated')
+        self.assertEqual(detail['cards'][0]['result']['description'],'Принятое описание')
+        with self.assertRaisesRegex(ValueError,'workflow_review_all_cards'):
+            server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['tech'])
 
     def test_description_approval_survives_title_rework(self):
         _,batch,files=self.content_files()
         description=self.returned(files['description'],'E2','Принятое описание')
-        self.returned(files['main'],'F2','Нет')
+        server.workflow_approve_file(self.portal,{'fileId':files['characteristics']},self.users['account'])
+        self.returned(files['title'],'F2','Нет')
         content=server.workflow_list(self.portal,self.users['tech'],batch['id'])['batch']['cards'][0]['result']
         server.workflow_review_card(self.portal,{'batchId':batch['id'],'cardKey':'1001','content':{**content,'title':'Исправленное название'}},self.users['tech'])
         ids=server.workflow_export_files(self.portal,{'batchId':batch['id']},self.users['tech'])['fileIds']
         current={self.file(f)['kind']:self.file(f) for f in ids}
         self.assertEqual(current['description']['status'],'approved')
-        self.assertEqual(current['main']['status'],'review')
-        server.workflow_approve_file(self.portal,{'fileId':current['main']['id']},self.users['account'])
+        self.assertEqual(current['characteristics']['status'],'approved')
+        self.assertEqual(current['title']['status'],'review')
+        server.workflow_approve_file(self.portal,{'fileId':current['title']['id']},self.users['account'])
         self.assertEqual(self.batch('content')['status'],'approved')
 
     def test_revision_archives_old_tasks_keeps_approval_history_and_reuses_semantic(self):
