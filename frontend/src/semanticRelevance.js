@@ -105,7 +105,7 @@ export function semanticJobSelectionState(core, selected = [], removal = [], rep
   ]).concat(core?.decisions || [], core?.allKeywords || [])
     .filter(row => ['included', 'excluded'].includes(row.manualDecision))
     .map(row => [relevanceQueryKey(row), { query: row.query, manualDecision: row.manualDecision }]));
-  const compact = rows => rows.map(row => Object.fromEntries(['query','wbCount','ozonCount','source','relevanceReason','removalReason']
+  const compact = rows => rows.map(row => Object.fromEntries(['query','wbCount','ozonCount','source','relevance','relevanceReason','removalReason']
     .filter(key => row[key] !== undefined).map(key => [key, row[key]])));
   return { selected: compact(selected), removal: compact(removal), decisions: [...decisions.values()],
     ...(hasSemanticShortlist(core) ? { shortlist: core.shortlist, seedQuery: core.seedQuery } : {}) };

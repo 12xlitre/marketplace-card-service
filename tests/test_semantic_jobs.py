@@ -162,8 +162,11 @@ class SemanticJobsTest(unittest.TestCase):
                 result = source(3, marketplace)
                 included, _, no_demand = result['semanticCore']['allKeywords']
                 no_demand.update(wbCount=0, ozonCount=0)
-                initial = {'selected': [included], 'decisions': [
-                    {'query': row['query'], 'manualDecision': 'included'} for row in (included, no_demand)]}
+                from_another_seed = {'query': 'очиститель для окон', 'wbCount': 7, 'ozonCount': 11,
+                                     'relevance': 'irrelevant', 'relevanceReason': 'Другой товар'}
+                initial = {'selected': [included, from_another_seed], 'decisions': [
+                    {'query': row['query'], 'manualDecision': 'included'}
+                    for row in (included, from_another_seed, no_demand)]}
                 with patch.object(server, 'semantic_classify_query_batch', side_effect=reject):
                     done = self.finish(self.create(portal=portal, result=result, selection_state=initial))
                 self.assertEqual(done['status'], 'ready')
@@ -171,9 +174,12 @@ class SemanticJobsTest(unittest.TestCase):
                     saved = server.get_ozon_semantic_draft(portal, '1001', USER)['draft']['draft']['selected']
                 else:
                     saved = server.get_card_draft(portal, '1001', USER)['draft']['meta']['semanticCoreSelected']
-                self.assertEqual([row['query'] for row in saved], [included['query']])
-                self.assertEqual(saved[0]['relevance'], 'irrelevant')
-                self.assertEqual(saved[0]['manualDecision'], 'included')
+                by_query = {row['query']: row for row in saved}
+                self.assertEqual(set(by_query), {included['query'], from_another_seed['query']})
+                self.assertEqual(by_query[included['query']]['manualDecision'], 'included')
+                for row in by_query.values():
+                    self.assertEqual(row['relevance'], 'irrelevant')
+                    self.assertEqual(row['relevanceReason'], 'Другой товар')
 
     def test_unsaved_and_concurrently_saved_manual_decisions_are_both_retained(self):
         rows = source(3)['semanticCore']['allKeywords']

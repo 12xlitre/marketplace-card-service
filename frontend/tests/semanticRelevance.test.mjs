@@ -75,6 +75,7 @@ test("background input retains choices without sending entire query histories an
   const state = semanticJobSelectionState({ ...core, allKeywords: [selected] }, [relevant], [], [previous]);
   assert.equal(state.selected[0].wbCount, 100);
   assert.equal(state.selected[0].query, relevant.query);
+  assert.equal(state.selected[0].relevance, 'relevant');
   assert.equal(state.decisions.length, 2);
   assert.ok(!JSON.stringify(state).includes('relevanceEvidence'));
   assert.ok(JSON.stringify(state).length < 1000);

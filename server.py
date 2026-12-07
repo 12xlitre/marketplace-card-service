@@ -18749,6 +18749,8 @@ def semantic_compact_state(state):
       for key in ('source', 'relevanceReason', 'removalReason'):
         if row.get(key):
           clean[key] = audit_str(row[key], 320)
+      if row.get('relevance') in ('relevant', 'disputed', 'irrelevant'):
+        clean['relevance'] = row['relevance']
       if row.get('manualDecision') in ('included', 'excluded'):
         clean['manualDecision'] = row['manualDecision']
       elif kind == 'decisions':
