@@ -594,6 +594,8 @@ class ContentWorkflowTest(unittest.TestCase):
                 self.assertEqual(model.call_count,2)
                 messages = model.call_args_list[0].args[0]
                 self.assertIn('Перепиши исходное описание',messages[0]['content'])
+                style = server.OZON_CONTENT_TASK_DESCRIPTION_STYLE.strip()
+                self.assertEqual(style in messages[0]['content'], portal == self.ozon)
                 self.assertNotIn('Подготовь название',messages[0]['content'])
                 self.assertNotIn('Подготовь характеристики',messages[0]['content'])
                 evidence = json.loads(messages[1]['content'])['evidenceBundle']
@@ -671,6 +673,7 @@ class ContentWorkflowTest(unittest.TestCase):
             for _ in range(3):
                 server.workflow_process_batch(batch_id)
         self.assertEqual([str(call.args[0]['sku']) for call in generate.call_args_list], ['1001', '1003'])
+        self.assertEqual([call.args[4] for call in generate.call_args_list], [['description'], ['description']])
         with server.connect_db() as db:
             self.assertEqual(retained_state(db), retained)
         detail = server.workflow_list(portal, actor, batch_id)['batch']

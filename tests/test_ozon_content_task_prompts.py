@@ -20,6 +20,78 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     )
     return result["draftContent"]["description"]
 
+  def test_ozon_description_keeps_useful_numbers_and_paragraphs_across_categories(self):
+    examples = [
+      {
+        "title": "Форма для выпечки",
+        "source": "Форма подходит для приготовления домашнего пирога.",
+        "fact": ("Диаметр", "24 см"),
+        "paragraphs": [
+          "В форме диаметром 24 см можно испечь пирог для семейного чаепития. "
+          "Такая форма подойдёт для рецептов, в которых указан этот диаметр.",
+          "Выложите тесто в форму и распределите его по дну. "
+          "Для выпечки следуйте времени и температуре из выбранного рецепта.",
+        ],
+      },
+      {
+        "title": "Набор кистей для рисования",
+        "source": "Кисти подходят для рисования на бумаге.",
+        "fact": ("Количество в наборе", "6 шт"),
+        "paragraphs": [
+          "В наборе шесть кистей для работы на бумаге. "
+          "Кисти можно использовать, когда нужно чередовать цвета в одном рисунке.",
+          "Держите нужные кисти под рукой во время занятия. "
+          "Выберите отдельную кисть для нового цвета, если хотите сохранить его чистым.",
+        ],
+      },
+    ]
+    for example in examples:
+      with self.subTest(product=example["title"]):
+        source = example["source"]
+        fact, value = example["fact"]
+        attributes = {fact: value, "Артикул продавца": "ABC-123"}
+        card = {"title": example["title"], "description": source, "characteristics": attributes}
+        preferred = "\n\n".join(example["paragraphs"])
+        wrapped = preferred.replace(" ", "\n", 1)
+        reply = description_completion(json.dumps({"description": {"value": wrapped}}))
+        with patch.object(server, "content_reoptimization_completion", side_effect=[reply, TimeoutError()]) as model:
+          result = server.build_ozon_content_task_result(card, [], [], [], ["description"])
+
+        self.assertEqual(result["draftContent"]["description"]["value"], preferred)
+        first = model.call_args_list[0].args[0]
+        evidence = json.loads(first[1]["content"])["evidenceBundle"]
+        self.assertEqual(evidence["card"]["description"], source)
+        self.assertEqual({row["name"]: row["values"] for row in evidence["card"]["characteristics"]},
+                         {key: [item] for key, item in attributes.items()})
+
+  def test_ozon_description_style_is_scoped_to_focused_description_generation(self):
+    style = server.OZON_CONTENT_TASK_DESCRIPTION_STYLE.strip()
+    for concept in ("естественн", "синоним", "идентификатор", "упаковк", "эмодзи", "хештег"):
+      with self.subTest(concept=concept):
+        self.assertIn(concept, style.casefold())
+
+    card = {"title": "Стальная подставка для книг"}
+    keyword = {"query": "стальная подставка", "wbCount": 90, "ozonCount": 90}
+    semantic = {"cardKey": "1001", "final": [keyword]}
+    reply = description_completion(json.dumps({
+      "title": {"value": card["title"]},
+      "description": {"value": (self.rewrite_sentence * 40).strip()},
+      "characteristics": [],
+    }))
+    generators = {
+      "Ozon title only": lambda: server.build_ozon_content_task_result(card, [], [], [], ["title"]),
+      "Ozon characteristics only": lambda: server.build_ozon_content_task_result(card, [], [], [], ["characteristics"]),
+      "Ozon standard card": lambda: server.build_ozon_card_content_reoptimization_result(card, semantic),
+      "Wildberries description": lambda: server.build_wb_content_task_result("demo-wb", "123", card, [keyword], [], [], ["description"]),
+    }
+    for path, generate in generators.items():
+      with self.subTest(path=path):
+        with patch.object(server, "content_reoptimization_configured", return_value=True), \
+            patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
+          generate()
+        model.assert_called_once()
+        self.assertNotIn(style, model.call_args.args[0][0]["content"])
+
   def test_expansion_policy_uses_visible_source_length_and_preserves_empty_policy(self):
     for limit, minimum, empty_maximum in ((4000, 1200, 2500), (2000, 1700, 1950)):
       with self.subTest(limit=limit):
@@ -53,6 +125,9 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     self.assertEqual((constraints['descriptionTargetMinChars'], constraints['descriptionTargetMaxChars']), (2250, 2500))
     self.assertIn('Разверни короткое исходное описание', first[0]['content'])
     self.assertIn('Разверни короткое исходное описание', repair[0]['content'])
+    for messages in (first, repair):
+      self.assertEqual(messages[0]['role'], 'system')
+      self.assertIn(server.OZON_CONTENT_TASK_DESCRIPTION_STYLE.strip(), messages[0]['content'])
     self.assertEqual(json.loads(repair[1]['content'])['targetChars'], [2250, 2500])
     self.assertEqual(result['value'], preferred)
 
@@ -202,6 +277,7 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     self.assertEqual(request["draftChars"], len(overlong))
     self.assertLess(request["maxWords"], request["draftWords"])
     self.assertEqual(request["keepPhrases"], ["на стальной подставке"])
+    self.assertIn(server.OZON_CONTENT_TASK_DESCRIPTION_STYLE.strip(), messages[0]["content"])
     self.assertNotIn('"title"', messages[0]["content"])
     self.assertEqual(model.call_args_list[2].args[0][:2], messages)
     self.assertEqual(result["description"]["value"], preferred)
