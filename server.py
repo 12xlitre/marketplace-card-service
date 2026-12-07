@@ -25880,7 +25880,9 @@ def workflow_calendar(user, assignee, start, end):
         day=(dt.date.fromisoformat(start)+dt.timedelta(days=offset)).isoformat()
         scheduled=[{**t,'batch_id':t['id'],'portal_id':t['portalId'],'minutes':slot['minutes'],'slotId':slot['id'],'startMinute':slot['startMinute'],'plannedOnly':bool(slot.get('plannedOnly'))} for t in visible if t['assignee']==login for slot in t['schedule'] if slot['day']==day]
         days.append({'assignee':login,'day':day,'used':workflow_calendar_load(db,login,day),'unestimated':sum(t.get('plannedOnly',False) for t in scheduled),'tasks':scheduled})
-    return {'assignee':selected,'login':current['login'],'canManage':manage,'people':list(people_by_login.values()),'tasks':visible,'days':days,'limit':480,'timezone':'Europe/Moscow'}
+    return {'assignee':selected,'login':current['login'],'canManage':manage,
+            'canScheduleForOthers':current['user_role']=='admin',
+            'people':list(people_by_login.values()),'tasks':visible,'days':days,'limit':480,'timezone':'Europe/Moscow'}
 
 
 def workflow_calendar_clear_day(db, task_id, day, move_from=None):

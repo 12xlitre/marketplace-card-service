@@ -30,6 +30,7 @@ class WorkCalendarTest(unittest.TestCase):
         self.plan();self.plan(self.ozon);self.plan(self.other)
         result=self.calendar()
         self.assertFalse(result['canManage'])
+        self.assertFalse(result['canScheduleForOthers'])
         self.assertEqual(result['assignee'],'tech')
         self.assertEqual({t['portalId'] for t in result['tasks']},{str(self.portal),str(self.ozon),str(self.other)})
         self.assertEqual(len(result['tasks']),6)
@@ -44,18 +45,48 @@ class WorkCalendarTest(unittest.TestCase):
         server.workflow_schedule_task(self.other,{'batchId':other['id'],'day':'2026-11-09','minutes':180,'startTime':'09:00'},self.users['tech'])
         result=self.calendar('account')
         self.assertTrue(result['canManage']);self.assertEqual(result['assignee'],'all')
+        self.assertFalse(result['canScheduleForOthers'])
         self.assertEqual({t['portalId'] for t in result['tasks']},{str(self.portal)})
         monday=next(d for d in result['days'] if d['assignee']=='tech' and d['day']=='2026-11-09')
         self.assertEqual(monday['used'],180);self.assertEqual(monday['tasks'],[])
-        self.assertNotIn('Other',json.dumps(result))
+        self.assertNotIn('"Other"',json.dumps(result))
         with self.assertRaises(PermissionError):self.schedule({'id':other['id'],'portalId':self.other},who='account')
 
     def test_lead_global_read_does_not_grant_edit(self):
         self.plan();self.plan(self.other)
         result=self.calendar('lead');self.assertTrue(result['canManage'])
+        self.assertFalse(result['canScheduleForOthers'])
         self.assertEqual({t['portalId'] for t in result['tasks']},{str(self.portal),str(self.other)})
         self.assertTrue(all(not t['canEdit'] for t in result['tasks']))
         with self.assertRaises(PermissionError):self.schedule(result['tasks'][0],who='lead')
+
+    def test_admin_can_schedule_time_for_the_assigned_specialist(self):
+        wb = self.legacy()
+        self.plan(self.ozon)
+        day = '2026-11-09'
+        admin_calendar = self.calendar('admin', assignee='tech')
+        self.assertTrue(admin_calendar['canScheduleForOthers'])
+        ozon = next(task for task in admin_calendar['tasks'] if task['portalId'] == str(self.ozon))
+        server.workflow_calendar_assign_day(
+            self.ozon, {'taskId': ozon['id'], 'day': day}, self.users['account'],
+        )
+
+        self.schedule(wb, who='admin', startTime='09:00')
+        with self.assertRaisesRegex(ValueError, 'workflow_time_overlap'):
+            self.schedule(ozon, who='admin', startTime='09:30')
+        window = server.workflow_calendar_window(self.ozon, ozon['id'], day, '10:00', self.users['admin'])
+        self.assertGreaterEqual(window['maxMinutes'], 90)
+        self.schedule(ozon, who='admin', minutes=90, startTime='10:00')
+
+        tasks = {task['id']: task for task in self.calendar()['tasks']}
+        for task_id, start, minutes in ((wb['id'], 540, 60), (ozon['id'], 600, 90)):
+            self.assertEqual(tasks[task_id]['assignee'], 'tech')
+            self.assertEqual(len(tasks[task_id]['schedule']), 1)
+            slot = tasks[task_id]['schedule'][0]
+            self.assertEqual((slot['startMinute'], slot['minutes']), (start, minutes))
+        with server.connect_db() as db:
+            actors = db.execute("SELECT actor FROM workflow_events WHERE action='task_scheduled'").fetchall()
+            self.assertEqual([row['actor'] for row in actors], ['admin', 'admin'])
 
     def test_inactive_user_and_removed_portal_access_are_rechecked(self):
         self.plan()
