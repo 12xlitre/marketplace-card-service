@@ -136,9 +136,60 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     self.assertTrue(repair["technicalMetadataToRemove"])
     self.assertEqual(result["draftContent"]["description"]["value"], preferred)
 
-  def test_ozon_description_rejects_mixed_metadata_in_near_length_fallback(self):
-    mixed = "Стальная подставка изготовлена в Китае, а гладкие края позволяют легко переставлять книги."
-    near = (self.rewrite_sentence * 18).strip() + " " + mixed
+  def test_ozon_description_saves_safe_paragraphs_after_repeated_metadata_replies(self):
+    long_original = ("Стальная подставка рассчитана на книги, которые хранятся вертикально на полке. " * 24).strip()
+    long_first = ("На стальной подставке удобно разместить книги. " * 18).strip()
+    long_second = ("На полке подставка удерживает книги вертикально. " * 16).strip()
+    examples = [
+      {
+        "title": "Хлопковая рубашка",
+        "source": "Хлопковая рубашка свободного кроя. Длинные рукава можно подвернуть.",
+        "metadata": "Рубашка изготовлена в Китае, но её можно носить как дополнительный слой.",
+        "paragraphs": (
+          "Рубашка из хлопка подойдёт для повседневных прогулок. "
+          "Свободный крой позволяет носить её поверх футболки.",
+          "Длинные рукава можно подвернуть. Сочетайте рубашку с прямыми джинсами "
+          "или брюками свободного кроя.",
+        ),
+      },
+      {
+        "title": "Стальная подставка для книг",
+        "source": long_original,
+        "metadata": "Стальная подставка изготовлена в Китае, а гладкие края помогают переставлять книги.",
+        "paragraphs": (long_first, long_second),
+      },
+    ]
+    for example in examples:
+      with self.subTest(product=example["title"]):
+        source = example["source"]
+        metadata = example["metadata"]
+        first, second = example["paragraphs"]
+        source_with_metadata = source + " " + metadata
+        original_length = len(source_with_metadata)
+        preferred = first + "\n\n" + second
+        candidate = first + " " + metadata + "\n\n" + second
+        bounds = server.content_task_description_constraints(source_with_metadata, 4000, 1200, 2500)
+        fallback_min = bounds.get("descriptionExpansionMinChars", (4 * original_length + 4) // 5)
+        self.assertGreaterEqual(len(preferred), fallback_min)
+        self.assertLess(len(preferred), bounds["descriptionTargetMinChars"])
+        card = {"title": example["title"], "description": source_with_metadata}
+        reply = description_completion(json.dumps({"description": {"value": candidate}}))
+        with patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
+          result = server.build_ozon_content_task_result(card, [], [], [], ["description"])
+
+        self.assertEqual(model.call_count, 3)
+        requests = [json.loads(call.args[0][1]["content"]) for call in model.call_args_list]
+        initial = requests[0]["evidenceBundle"]
+        self.assertEqual(initial["card"]["description"], source)
+        self.assertEqual(initial["constraints"]["originalDescriptionChars"], original_length)
+        self.assertEqual(requests[1]["draftToEdit"], preferred)
+        self.assertEqual(requests[2]["draftToEdit"], preferred)
+        self.assertEqual(result["draftContent"]["description"]["value"], preferred)
+        self.assertEqual(card["description"], source_with_metadata)
+
+  def test_ozon_description_rejects_metadata_fallback_without_useful_sentences(self):
+    mixed = "Стальная подставка изготовлена в Китае, а гладкие края позволяют легко переставлять книги. "
+    near = (mixed * 10).strip()
     bounds = server.content_task_description_constraints(self.original, 4000, 1200, 2500)
     self.assertLess(len(near), bounds["descriptionTargetMinChars"])
     self.assertGreaterEqual(len(near), len(self.original) * .8)

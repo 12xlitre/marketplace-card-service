@@ -5215,13 +5215,7 @@ def build_ozon_content_task_result(raw_card, selected, current, removed, section
     "characteristics": characteristics,
   }
   if set(sections) == {"description"}:
-    card["description"] = ozon_content_task_clean_description_metadata(
-      workflow_crm_plain_text(description, 3, preserve_paragraphs=True),
-    )
-    card["characteristics"] = [
-      {key: row[key] for key in ("name", "values", "unitName")}
-      for row in characteristics if not ozon_content_task_is_metadata_field(row["name"])
-    ]
+    card = ozon_content_task_description_facts(card)
   remove_keywords = content_keywords_from_payload(removed, limit=100)
   removed_keys = {content_keyword_normalized_key(row) for row in remove_keywords}
   selected_keywords = [row for row in content_keywords_from_payload(selected, limit=140)
@@ -21009,15 +21003,33 @@ def ozon_content_task_is_metadata_field(name):
   return bool(OZON_CONTENT_TASK_METADATA_FIELD.fullmatch(name.strip()))
 
 
-def ozon_content_task_clean_description_metadata(text):
+def ozon_content_task_clean_description_metadata(text, *, drop_mixed=False):
   paragraphs = []
   for paragraph in text.split("\n\n"):
-    sentences = re.split(r"(?<=[.!?])\s+|\n", paragraph)
-    kept = [sentence.strip() for sentence in sentences
-            if sentence.strip() and not OZON_CONTENT_TASK_STANDALONE_METADATA.fullmatch(sentence.strip())]
+    # A lowercase continuation after an abbreviation can belong to the same sentence.
+    sentences = re.split(r'''(?<=[.!?])\s+(?=[А-ЯЁA-Z«"(])|\n''', paragraph)
+    kept = []
+    for sentence in sentences:
+      sentence = sentence.strip()
+      if not sentence or OZON_CONTENT_TASK_STANDALONE_METADATA.fullmatch(sentence):
+        continue
+      if not drop_mixed or not ozon_description_metadata(sentence):
+        kept.append(sentence)
     if kept:
       paragraphs.append(" ".join(kept))
   return "\n\n".join(paragraphs)
+
+
+def ozon_content_task_description_facts(card):
+  description = workflow_crm_plain_text(card.get("description"), 3, preserve_paragraphs=True)
+  return {
+    **card,
+    "description": ozon_content_task_clean_description_metadata(description, drop_mixed=True),
+    "characteristics": [
+      {key: row[key] for key in ("name", "values", "unitName") if key in row}
+      for row in card.get("characteristics", []) if not ozon_content_task_is_metadata_field(row["name"])
+    ],
+  }
 
 
 CONTENT_TASK_PROMPTS = {
@@ -21240,7 +21252,7 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
   if "title" in sections:
     section_constraints["titleMaxChars"] = constraints["titleMaxChars"]
   card = evidence["card"]
-  original = workflow_crm_plain_text(card.get("description"), 3)
+  original = workflow_crm_plain_text(card.get("description"), 3, preserve_paragraphs=ozon_description)
   semantic = evidence["semanticCore"]
   removed = {content_keyword_normalized_key(row) for row in semantic["removeKeywords"]}
   keywords = {
@@ -21304,6 +21316,7 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
   best = None
   request = messages
   description_edit_base = None
+  description_card = ozon_content_task_description_facts(data["card"]) if ozon_description else data["card"]
   review_keywords = [*keywords["finalKeywords"], *keywords["removeKeywords"]]
   for attempt in range(3):
     try:
@@ -21332,6 +21345,11 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
       description = ozon_content_task_clean_description_metadata(description)
     if clean_description:
       description = clean_description(description)
+    technical_metadata = ozon_description_metadata(description) if ozon_description else []
+    if technical_metadata:
+      description = ozon_content_task_clean_description_metadata(description, drop_mixed=True)
+      if ozon_description_metadata(description):
+        description = ""
     length = len(' '.join(description.split()))
     if (expansion_minimum is not None or ozon_description) and len(description) > limit:
       # Paragraph separators still occupy space in the saved description.
@@ -21339,7 +21357,12 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
     same_as_original = audit_normalized(description) == audit_normalized(original)
     attempts.append({"rawChars": raw_length, "cleanChars": length, "sameAsSource": same_as_original})
     keyword_list = keyword_list or content_description_keyword_list_kind(description, review_keywords)
-    technical_metadata = ozon_description_metadata(description) if ozon_description else []
+    if not keyword_list and description and not same_as_original:
+      if not technical_metadata and minimum <= length <= maximum:
+        best = (result, description, length)
+        break
+      if near_minimum <= length <= near_maximum and (best is None or abs(length - target) < abs(best[2] - target)):
+        best = (result, description, length)
     if keyword_list or technical_metadata:
       if technical_metadata:
         attempts[-1]["technicalMetadata"] = technical_metadata
@@ -21348,21 +21371,15 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
       if attempt < 2:
         description_edit_base = result
         request = content_task_organic_rewrite_messages(
-          data["card"], description if technical_metadata else value, keywords, minimum, maximum,
+          description_card, description if ozon_description else value, keywords, minimum, maximum,
           constraints.get("descriptionTargetWords"), expand_short=expansion_minimum is not None,
           description_style=description_style, technical_metadata=technical_metadata,
         )
       continue
-    if description and not same_as_original:
-      if minimum <= length <= maximum:
-        best = (result, description, length)
-        break
-      if near_minimum <= length <= near_maximum and (best is None or abs(length - target) < abs(best[2] - target)):
-        best = (result, description, length)
     if attempt < 2 and length > maximum:
       description_edit_base = result
       request = content_task_compression_messages(
-        data["card"], description, length, minimum, maximum, keywords, description_style=description_style,
+        description_card, description, length, minimum, maximum, keywords, description_style=description_style,
       )
     elif attempt < 2:
       feedback = f"После обработки описание содержит {length} символов. Нужен новый текст от {minimum} до {maximum} символов."
@@ -21376,6 +21393,9 @@ def generate_content_task_sections(marketplace, sections, evidence, *, clean_des
       if same_as_original:
         feedback += " Предложенный вариант совпадает с исходным описанием."
       base_request = request[:2] if description_edit_base is not None else messages
+      if ozon_description:
+        edited_result = {} if description_edit_base is not None else result
+        response = json.dumps({**edited_result, "description": {"value": description, "reason": ""}}, ensure_ascii=False)
       request = [*base_request, {"role": "assistant", "content": response}, {"role": "user", "content": feedback}]
   if best is None:
     raise ContentTaskDescriptionError(source_length, [minimum, maximum], attempts)
