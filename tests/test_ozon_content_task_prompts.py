@@ -25,7 +25,7 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
       {
         "title": "Форма для выпечки",
         "source": "Форма подходит для приготовления домашнего пирога.",
-        "fact": ("Диаметр", "24 см"),
+        "facts": {"Диаметр": "24 см"},
         "paragraphs": [
           "В форме диаметром 24 см можно испечь пирог для семейного чаепития. "
           "Такая форма подойдёт для рецептов, в которых указан этот диаметр.",
@@ -36,7 +36,7 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
       {
         "title": "Набор кистей для рисования",
         "source": "Кисти подходят для рисования на бумаге.",
-        "fact": ("Количество в наборе", "6 шт"),
+        "facts": {"Количество в наборе": "6 шт"},
         "paragraphs": [
           "В наборе шесть кистей для работы на бумаге. "
           "Кисти можно использовать, когда нужно чередовать цвета в одном рисунке.",
@@ -44,13 +44,28 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
           "Выберите отдельную кисть для нового цвета, если хотите сохранить его чистым.",
         ],
       },
+      {
+        "title": "Набор сменных кассет для фильтра",
+        "source": "Сменные кассеты для фильтра-кувшина подходят для ежедневного использования.",
+        "facts": {
+          "Габариты кассеты": "7 × 13 см",
+          "Объём совместимого кувшина": "2,5 л",
+          "Совместимые модели": "Чайка А-12",
+          "Количество в упаковке": "20 шт",
+        },
+        "paragraphs": [
+          "Кассеты размером 7 × 13 см подходят для кувшина «Чайка А-12» объёмом 2,5 л. "
+          "Перед заменой сверьте название модели на своём кувшине.",
+          "В упаковке 20 кассет. Держите запас дома и заменяйте кассеты в соответствии с инструкцией к кувшину.",
+        ],
+      },
     ]
     for example in examples:
       with self.subTest(product=example["title"]):
         source = example["source"]
-        fact, value = example["fact"]
-        attributes = {fact: value, "Артикул продавца": "ABC-123"}
-        card = {"title": example["title"], "description": source, "characteristics": attributes}
+        card = {"title": example["title"], "description": source, "characteristics": [
+          {"name": name, "value": [value]} for name, value in example["facts"].items()
+        ]}
         preferred = "\n\n".join(example["paragraphs"])
         wrapped = preferred.replace(" ", "\n", 1)
         reply = description_completion(json.dumps({"description": {"value": wrapped}}))
@@ -62,7 +77,77 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
         evidence = json.loads(first[1]["content"])["evidenceBundle"]
         self.assertEqual(evidence["card"]["description"], source)
         self.assertEqual({row["name"]: row["values"] for row in evidence["card"]["characteristics"]},
-                         {key: [item] for key, item in attributes.items()})
+                         {key: [item] for key, item in example["facts"].items()})
+
+  def test_ozon_description_drops_standalone_metadata_in_source_and_output(self):
+    metadata = (
+      "Вес с упаковкой — 650 г. Габариты упаковки: 32 × 21 × 4 см. "
+      "Рост модели на фото — 172 см. Страна производства — Китай. "
+      "Производитель: Китай. Изготовитель: Китай. Артикул продавца: CL-100."
+    )
+    facts = {
+      "Материал": "Хлопок",
+      "Вес с упаковкой": "650 г",
+      "Габариты упаковки": "32 × 21 × 4 см",
+      "Параметры модели на фото": "172 см",
+      "Страна производства": "Китай",
+      "Производитель": "Китай",
+      "Изготовитель": "Китай",
+      "Артикул продавца": "CL-100",
+    }
+    source = "Хлопковая рубашка свободного кроя с длинными рукавами."
+    card = {"title": "Рубашка Чайка", "brand": "Чайка", "description": source + " " + metadata,
+            "characteristics": facts.copy()}
+    paragraphs = (
+      "Рубашка «Чайка» сшита из хлопка. Свободный крой оставляет место для дополнительного слоя одежды. "
+      "Носите её застёгнутой или нараспашку поверх однотонной футболки.",
+      "Длинные рукава легко подвернуть. Для повседневных прогулок сочетайте рубашку с брюками. "
+      "Если нужен более свободный образ, оставьте рубашку расстёгнутой и добавьте прямые джинсы.",
+    )
+    contaminated = paragraphs[0] + " " + metadata + "\n\n" + paragraphs[1]
+    reply = description_completion(json.dumps({"description": {"value": contaminated}}))
+    with patch.object(server, "content_reoptimization_completion", side_effect=[reply, TimeoutError()]) as model:
+      result = server.build_ozon_content_task_result(card, [], [], [], ["description"])
+
+    evidence = json.loads(model.call_args_list[0].args[0][1]["content"])["evidenceBundle"]
+    self.assertEqual(evidence["card"]["description"], source)
+    self.assertEqual(evidence["card"]["brand"], "Чайка")
+    self.assertEqual({row["name"]: row["values"] for row in evidence["card"]["characteristics"]},
+                     {"Материал": ["Хлопок"]})
+    self.assertEqual(result["draftContent"]["description"]["value"], "\n\n".join(paragraphs))
+    self.assertEqual(card["characteristics"], facts)
+
+  def test_ozon_description_rewrites_mixed_metadata_within_the_target_range(self):
+    original = ("Хлопковая рубашка свободного кроя с длинными рукавами. " * 20).strip()
+    card = {"title": "Хлопковая рубашка", "description": original}
+    sentence = "Хлопковая рубашка сохраняет свободу движения. "
+    mixed = ("Размер на модели на фото — M (параметры модели: 82–66–90, рост 173 см), "
+             "а свободный крой рубашки удобен для дополнительного слоя.")
+    ideal = (sentence * 21).strip() + " " + mixed
+    preferred = (sentence * 24).strip()
+    bounds = server.content_task_description_constraints(original, 4000, 1200, 2500)
+    self.assertTrue(bounds["descriptionTargetMinChars"] <= len(ideal) <= bounds["descriptionTargetMaxChars"])
+    replies = [description_completion(json.dumps({"description": {"value": value}})) for value in (ideal, preferred)]
+    with patch.object(server, "content_reoptimization_completion", side_effect=replies) as model:
+      result = server.build_ozon_content_task_result(card, [], [], [], ["description"])
+
+    self.assertEqual(model.call_count, 2)
+    repair = json.loads(model.call_args_list[1].args[0][1]["content"])
+    self.assertTrue(repair["technicalMetadataToRemove"])
+    self.assertEqual(result["draftContent"]["description"]["value"], preferred)
+
+  def test_ozon_description_rejects_mixed_metadata_in_near_length_fallback(self):
+    mixed = "Стальная подставка изготовлена в Китае, а гладкие края позволяют легко переставлять книги."
+    near = (self.rewrite_sentence * 18).strip() + " " + mixed
+    bounds = server.content_task_description_constraints(self.original, 4000, 1200, 2500)
+    self.assertLess(len(near), bounds["descriptionTargetMinChars"])
+    self.assertGreaterEqual(len(near), len(self.original) * .8)
+    reply = description_completion(json.dumps({"description": {"value": near}}))
+    with patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
+      with self.assertRaises(server.ContentTaskDescriptionError) as error:
+        self.generate_description()
+    self.assertEqual(model.call_count, 3)
+    self.assertTrue(all(attempt.get("technicalMetadata") for attempt in error.exception.details["attempts"]))
 
   def test_ozon_description_style_is_scoped_to_focused_description_generation(self):
     style = server.OZON_CONTENT_TASK_DESCRIPTION_STYLE.strip()
@@ -70,13 +155,15 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
       with self.subTest(concept=concept):
         self.assertIn(concept, style.casefold())
 
-    card = {"title": "Стальная подставка для книг"}
+    card = {"title": "Стальная подставка для книг", "characteristics": [
+      {"name": "Производитель", "value": ["Китай"]},
+    ]}
     keyword = {"query": "стальная подставка", "wbCount": 90, "ozonCount": 90}
     semantic = {"cardKey": "1001", "final": [keyword]}
     reply = description_completion(json.dumps({
       "title": {"value": card["title"]},
-      "description": {"value": (self.rewrite_sentence * 40).strip()},
-      "characteristics": [],
+      "description": {"value": (self.rewrite_sentence * 40).strip() + " Производитель: Китай."},
+      "characteristics": [{"name": "Производитель", "value": "Китай"}],
     }))
     generators = {
       "Ozon title only": lambda: server.build_ozon_content_task_result(card, [], [], [], ["title"]),
@@ -88,9 +175,16 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
       with self.subTest(path=path):
         with patch.object(server, "content_reoptimization_configured", return_value=True), \
             patch.object(server, "content_reoptimization_completion", return_value=reply) as model:
-          generate()
+          result = generate()
         model.assert_called_once()
-        self.assertNotIn(style, model.call_args.args[0][0]["content"])
+        messages = model.call_args.args[0]
+        self.assertNotIn(style, messages[0]["content"])
+        evidence = json.loads(messages[1]["content"])["evidenceBundle"]
+        self.assertIn("Производитель", [row["name"] for row in evidence["card"]["characteristics"]])
+        if path == "Ozon characteristics only":
+          self.assertEqual(result["draftContent"]["characteristics"][0]["value"], "Китай")
+        if path == "Wildberries description":
+          self.assertIn("Производитель: Китай.", result["draftContent"]["description"]["value"])
 
   def test_expansion_policy_uses_visible_source_length_and_preserves_empty_policy(self):
     for limit, minimum, empty_maximum in ((4000, 1200, 2500), (2000, 1700, 1950)):
