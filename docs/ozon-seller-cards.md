@@ -42,6 +42,44 @@
 
 Безопасные ошибки: `ozon_connection_required`, `ozon_auth_error`, `ozon_check_rate_limited`, `ozon_sync_timeout`, `ozon_sync_limit`, `ozon_response_too_large`, `ozon_incomplete_response`, `ozon_selected_cards_not_found`, `ozon_card_identity_conflict`, `ozon_connection_changed`. UI объясняет их без перенаправления API-кабинета к MPStats. Все ошибки сохраняют прежние карточки.
 
+## Витринные названия одежды Amaressence (07.12.2026)
+
+Для одежды и обуви витринное название складывается из типа товара, бренда
+и поля «Серия в одежде и обуви». Шаблонизатор в этих категориях обязателен.
+Отключение также закрыто для дисков, шин, моторных масел и отдельных типов
+электроники. В других категориях из списка автогенерации название строится
+по типу, бренду, модели и полям, которые Ozon определяет для категории.
+Когда переключение разрешено, доступ к переключателю даёт поддержка Ozon,
+а продавец выбирает режим в управлении карточками. В правилах описан один
+шаблон категории и опубликован список схем. Выбор схемы для отдельного товара
+в справке не описан. [Правила названий Ozon](https://docs.ozon.ru/global/products/requirements/product-info/naming-requirements/)
+
+Ozon Seller показывает видимое покупателю название в блоке «Отображение
+названия на Ozon» и при автоматическом режиме объясняет схему. Два публичных
+варианта легинсов Amaressence, SKU 5599789382 и 5599788955, показывали одинаковый
+заголовок. Для проверки конкретных значений следует сверить один SKU в кабинете
+продавца, в том числе тип, бренд, серию и сохранённое поле «Название».
+[Предпросмотр Ozon Seller](https://docs.ozon.com/global/products/upload/upload-types/account/),
+[карточка Amaressence](https://www.ozon.ru/product/leginsy-amaressence-besshovnye-s-podderzhkoy-yagodits-push-ap-vysokaya-posadka-korrektsiya-5599788955/)
+
+OptiCards получает `name`, категорию, тип и исходные атрибуты. При разборе
+одежды бренд нужно брать из справочника категории и исходных атрибутов.
+Ozon использует для бренда одежды атрибут `31`, а текущее верхнеуровневое поле
+`brand` OptiCards заполняется из `85`. Поле серии следует сверять отдельно от
+названия модели. В открытом Seller API подтверждены импорт с полем `name`
+и обновление атрибутов. Интеграция OptiCards использует чтение. Отдельный метод
+чтения витринного предпросмотра, режима кабинета или выбора шаблона подтвердить
+не удалось. [Атрибут бренда одежды](https://dev.ozon.ru/news/410-Novyi-metod-poiska-po-spravochnym-znacheniiam-kharakteristiki/),
+[поля товара](https://docs.ozon.ru/global/products/requirements/product-info/product-characteristics/),
+[методы записи Seller API](https://dev.ozon.ru/news/793-Obiazatelnost-atributa-Sila-stsepleniia-v-Seller-API/)
+
+Для одежды предлагать «Проверить поля шаблона Ozon» с переходом к проверке
+в Ozon Seller. Задача «Заголовки» подходит для изменения видимого названия
+после подтверждения ручного режима. Готовые варианты Amaressence остаются
+материалом для проверки. Ozon анонсировал учёт введённого продавцом названия
+при индексации в 2024 году. Влияние этого поля на выдачу Amaressence следует
+подтверждать отдельно. [Анонс Ozon](https://seller.ozon.ru/media/news/shablonizator-budem-uchityvat-vashe-nazvanie-tovara-pri-indeksacii/)
+
 ## Показатели в деталке (17.11.2026)
 
 `GET /api/portals/<id>/card-metrics?card_key=<snapshot key>` читает показатели

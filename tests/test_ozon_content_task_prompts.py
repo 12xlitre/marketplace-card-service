@@ -332,7 +332,8 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
                for text in (shorter, closest)]
     self.assertGreater(len(closest), len(self.original) * .8)
     self.assertLess(len(closest), len(self.original) * .9)
-    for late_failure in (description_completion('Неполный JSON: {'), TimeoutError()):
+    refused = ({"choices":[{"message":{"refusal":"fixture"}}]},"fixture","openai")
+    for late_failure in (description_completion('Неполный JSON: {'), TimeoutError(), refused):
       with self.subTest(late_failure=type(late_failure).__name__):
         with patch.object(server, "content_reoptimization_completion", side_effect=[*replies, late_failure]) as model:
           result = self.generate_description()

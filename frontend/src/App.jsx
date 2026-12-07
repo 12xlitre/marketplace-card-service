@@ -10,6 +10,7 @@ import WorkCalendar, {CalendarTaskFocus} from "./WorkCalendar";
 import CardMetrics from "./CardMetrics";
 import ContentWorkflow, {ContentWorkflowSettings, LegacySemanticBatchButton} from "./ContentWorkflow";
 import OzonWorkflowReview from "./OzonWorkflowReview";
+import "./ozonSemanticLayout.css";
 import { ozonWorkflowReviewStatus } from "./workflowPresentation";
 import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState, sortSemanticReviewRows } from "./semanticRelevance";
 import { readBrowserValue, writeBrowserValue } from "./browserStorage";
@@ -23,6 +24,8 @@ import {
   ArrowLeft,
   ArrowUp,
   Mail,
+  Menu,
+  PanelLeftClose,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -69,7 +72,7 @@ const sellerWorkspaceTabs = [
   { key: "cabinet", label: "Кабинет", Icon: LayoutDashboard },
   { key: "tasks", label: "Задачи", Icon: ClipboardList },
   { key: "reports", label: "Отчеты", Icon: FileText },
-  { key: "work-periods", label: "Отчетный период", Icon: CheckSquare },
+  { key: "work-periods", label: "План работ", Icon: CheckSquare },
   { key: "mail", label: "Почта", Icon: Mail },
 ];
 const cardWorkspaceTabs = [
@@ -6107,67 +6110,106 @@ function WorkspaceTabs({ items, active, onChange, className = "seller-tabs", ari
   );
 }
 
-function SellerCommandCenter({ marketplace = "WB", cardsCount = 0, issueCount = 0, activeTaskCount = 0, submittedCount = 0, sourceStatus = "", onOpenTasks, onOpenReports, onOpenWorkPeriods }) {
-  const hasTasks = Number(activeTaskCount || 0) > 0;
-  const hasReview = Number(submittedCount || 0) > 0;
-  const hasIssues = Number(issueCount || 0) > 0;
-  const focusText = hasReview
-    ? "Есть карточки на согласовании"
-    : hasTasks
-      ? "Есть активная пачка задач"
-      : hasIssues
-        ? "Есть карточки к проверке"
-        : "Критичных сигналов нет";
-  const focusTone = hasReview ? "amber" : hasTasks ? "blue" : hasIssues ? "amber" : "green";
+function SellerCabinetHeader({ marketplace, name, scope, source, onBack, activeTab, onTabChange }) {
   return (
-    <section className="workspace-strip command-center">
-      <div className="strip-head">
-        <div>
-          <h2>Быстрые действия</h2>
-          <p>{marketplace}: быстрые переходы к тому, что требует действия.</p>
+    <header className="topbar seller-cabinet-header">
+      <div className="seller-cabinet-heading">
+        <div className="seller-cabinet-navigation">
+          <button className="btn ghost" type="button" onClick={onBack}><ArrowLeft size={17} />Клиент</button>
+          <span className="marketplace-label">{marketplace}</span>
         </div>
-        <Tag tone={focusTone}>{focusText}</Tag>
-      </div>
-      <div className="command-grid">
-        <button className={`command-card ${hasTasks ? "hot" : ""}`} type="button" onClick={onOpenTasks}>
-          <ClipboardList size={19} />
-          <span>Задачи</span>
-          <strong>{formatNumber(activeTaskCount)}</strong>
-          <em>{hasTasks ? "продолжить пачку" : "создать работу из карточек"}</em>
-        </button>
-        <button className={`command-card ${hasReview ? "hot" : ""}`} type="button" onClick={onOpenTasks}>
-          <CheckSquare size={19} />
-          <span>Согласование</span>
-          <strong>{formatNumber(submittedCount)}</strong>
-          <em>{hasReview ? "проверить ожидание" : "пока пусто"}</em>
-        </button>
-        <button className={`command-card ${hasIssues ? "hot" : ""}`} type="button">
-          <AlertTriangle size={19} />
-          <span>К проверке</span>
-          <strong>{formatNumber(issueCount)}</strong>
-          <em>{hasIssues ? "открыть карточки ниже" : "без срочных сигналов"}</em>
-        </button>
-        <button className="command-card" type="button" onClick={onOpenReports}>
-          <FileText size={19} />
-          <span>Отчеты</span>
-          <strong>{formatNumber(cardsCount)}</strong>
-          <em>сформировать XLSX</em>
-        </button>
-        <button className="command-card" type="button" onClick={onOpenWorkPeriods}>
-          <CalendarDays size={19} />
-          <span>Период</span>
-          <strong>план</strong>
-          <em>работы отдела</em>
-        </button>
-        <div className="command-card passive">
-          <Store size={19} />
-          <span>Источник</span>
-          <strong>{sourceStatus || "не задан"}</strong>
-          <em>в настройках кабинета</em>
+        <div className="title">
+          <h1>{name}</h1>
+          <p><span className="seller-cabinet-scope">{scope} · </span>{source}</p>
         </div>
       </div>
+      <WorkspaceTabs items={sellerWorkspaceTabs} active={activeTab} onChange={onTabChange} ariaLabel={`Разделы кабинета ${marketplace}`} />
+    </header>
+  );
+}
+
+function SellerCabinetOverview({ cardCount, onOpenTasks }) {
+  return (
+    <section className="workspace-strip seller-cabinet-overview" aria-label="Обзор кабинета">
+      <p><strong>{formatNumber(cardCount)}</strong> {pluralRu(cardCount, "карточка", "карточки", "карточек")}</p>
+      {cardCount > 0 ? <button className="btn ghost" type="button" onClick={onOpenTasks}>К задачам <ChevronRight size={16} /></button> : null}
     </section>
   );
+}
+
+function SellerCabinetSettings({ settingsRef, canManage, owner, team, teamEditing, teamDraft, teamSaving, displayUsers, findUser, onEditTeam, onUpdateTeamDraft, onSaveTeam, onCancelTeam, children }) {
+  return (
+    <details className="cabinet-management" ref={settingsRef}>
+      <summary>
+        <div>
+          <Settings size={17} />
+          <strong>Настройки кабинета</strong>
+        </div>
+      </summary>
+      <div className="cabinet-management-body">
+        {children}
+        <details className="management-subpanel">
+          <summary><Store size={16} />Команда</summary>
+          <div className="management-subpanel-body">
+            {owner ? <p>Ответственный за кабинет · {owner.full_name}</p> : null}
+            {teamEditing ? (
+              <div className="team-editor compact">
+                {Object.entries(projectRoleLabels).map(([roleKey, label]) => (
+                  <label className="team-editor-row" key={roleKey}>
+                    <span>{label}</span>
+                    <select className="select" value={teamDraft[roleKey] || ""} onChange={(event) => onUpdateTeamDraft(roleKey, event.target.value)} disabled={teamSaving}>
+                      <option value="">Не назначен</option>
+                      {displayUsers.filter((user) => userCanFillProjectRole(user, roleKey)).map((user) => <option value={user.login} key={user.login}>{user.full_name}</option>)}
+                    </select>
+                  </label>
+                ))}
+                <div className="team-editor-actions">
+                  <button className={loadingButtonClass("btn primary", teamSaving)} type="button" onClick={onSaveTeam} disabled={teamSaving} aria-busy={teamSaving || undefined}>{teamSaving ? "Сохраняем" : "Сохранить состав"}</button>
+                  <button className="btn ghost" type="button" onClick={onCancelTeam} disabled={teamSaving}>Отмена</button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="project-team-list compact">
+                  {Object.entries(projectRoleLabels).map(([roleKey, label]) => {
+                    const user = findUser(team[roleKey]);
+                    return <div className="project-team-row" key={roleKey}><span>{label}</span><strong>{user?.full_name || "Не назначен"}</strong><small>{user?.role || ""}</small></div>;
+                  })}
+                </div>
+                {canManage ? <button className="btn" type="button" onClick={onEditTeam}>Редактировать команду</button> : null}
+              </>
+            )}
+          </div>
+        </details>
+      </div>
+    </details>
+  );
+}
+
+function openSellerSettings(settings, section) {
+  if (!settings) return;
+  settings.open = true;
+  const target = section ? settings.querySelector(`[data-cabinet-setting="${section}"]`) : settings;
+  if (!target) return;
+  target.open = true;
+  const summary = target.querySelector("summary");
+  summary?.focus();
+  summary?.scrollIntoView({ block: "nearest" });
+}
+
+function useSellerCabinetSettings(activeTab, onTabChange) {
+  const settingsRef = useRef(null);
+  const [crmRequested, setCrmRequested] = useState(false);
+  useEffect(() => {
+    if (activeTab !== "cabinet" || !crmRequested) return;
+    openSellerSettings(settingsRef.current, "crm");
+    setCrmRequested(false);
+  }, [activeTab, crmRequested]);
+  function showCrmSettings() {
+    setCrmRequested(true);
+    onTabChange("cabinet");
+  }
+  return { settingsRef, showCrmSettings };
 }
 
 function CardPassportPanel({ marketplace = "WB", title = "", idLabel = "ID", idValue = "", articleLabel = "Артикул", articleValue = "", category = "", brand = "", source = "", photoCount = 0, characteristicCount = 0, issueCount = 0, statusLabel = "", statusTone = "blue" }) {
@@ -7478,7 +7520,7 @@ export default function App() {
   if (sessionLoading) {
     return (
       <div className="loading-screen">
-        <div className="brand-mark">WO</div>
+        <OptiCardsMark />
         <strong>OptiCards</strong>
       </div>
     );
@@ -7489,16 +7531,15 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
-      <Rail
-        user={currentUser}
-        screen={displayScreen}
-        canManage={canManagePortals}
-        helpEnabled={helpEnabled}
-        onHelpToggle={setHelpEnabled}
-        onNavigate={setScreen}
-        onLogout={logout}
-      />
+    <AppShell
+      user={currentUser}
+      screen={displayScreen}
+      canManage={canManagePortals}
+      helpEnabled={helpEnabled}
+      onHelpToggle={setHelpEnabled}
+      onNavigate={setScreen}
+      onLogout={logout}
+    >
       <main className="main">
         {screenNeedsPortal && currentPortal && portalCardErrors[currentPortalKey] ? (
           <div className="notice" role="alert">
@@ -7602,6 +7643,7 @@ export default function App() {
             onSellerTabChange={setSellerTab}
             onRefreshCards={() => refreshPortalCards(currentPortal)}
             onResetWork={() => resetPortalWork(currentPortal)}
+            onUpdateSource={(source) => updatePortalSource(currentPortal, source)}
             onOpenModal={(mode) => {
               setPortalModalMode(mode);
               setPortalModalTarget(currentPortal?.isDemo ? null : currentPortal);
@@ -7706,7 +7748,7 @@ export default function App() {
           onSubmit={(payload) => createOzonPortal(currentClient, payload)}
         />
       ) : null}
-    </div>
+    </AppShell>
   );
 }
 
@@ -7735,11 +7777,8 @@ function LoginScreen({ onLogin }) {
     <section className="login-screen">
       <div className="login-hero">
         <div className="login-brand">
-          <div className="brand-mark">WO</div>
-          <div>
-            <strong>WebOptimize</strong>
-            <span>OptiCards</span>
-          </div>
+          <OptiCardsMark />
+          <strong>WebOptimize</strong>
         </div>
         <div className="login-copy">
           <h1>OptiCards</h1>
@@ -7772,7 +7811,51 @@ function LoginScreen({ onLogin }) {
   );
 }
 
-function Rail({ user, screen, canManage = false, helpEnabled, onHelpToggle, onNavigate, onLogout }) {
+function OptiCardsMark() {
+  return <span className="opticards-mark" aria-hidden="true"><span className="opticards-mark-focus" /></span>;
+}
+
+const compactNavigationQuery = "(max-width: 860px)";
+const desktopNavigationStorageKey = "opticards-desktop-navigation";
+
+function AppShell({ children, ...navigationProps }) {
+  const [compact, setCompact] = useState(() => window.matchMedia(compactNavigationQuery).matches);
+  const [desktopExpanded, setDesktopExpanded] = useState(() => readBrowserValue(desktopNavigationStorageKey) !== "collapsed");
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const expanded = compact ? mobileExpanded : desktopExpanded;
+
+  useEffect(() => {
+    const media = window.matchMedia(compactNavigationQuery);
+    function update() {
+      setCompact(media.matches);
+      setMobileExpanded(false);
+    }
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  function setExpanded(next) {
+    if (compact) {
+      setMobileExpanded(next);
+    } else {
+      setDesktopExpanded(next);
+      writeBrowserValue(desktopNavigationStorageKey, next ? "expanded" : "collapsed");
+    }
+  }
+
+  return (
+    <div className={expanded ? "app-shell" : "app-shell navigation-collapsed"}>
+      <Rail {...navigationProps} compact={compact} expanded={expanded} onExpandedChange={setExpanded} />
+      {children}
+    </div>
+  );
+}
+
+const cabinetScreens = new Set(["cabinets", "client", "seller", "card", "ozon-card"]);
+
+function Rail({ user, screen, canManage = false, helpEnabled, onHelpToggle, onNavigate, onLogout, compact, expanded, onExpandedChange }) {
+  const toggleRef = useRef(null);
   const nav = [
     { key: "cabinets", label: "Клиенты", Icon: LayoutDashboard },
     { key: "calendar", label: user?.user_role === "tech" ? "Мой график" : "Календарь команды", Icon: CalendarDays },
@@ -7780,58 +7863,71 @@ function Rail({ user, screen, canManage = false, helpEnabled, onHelpToggle, onNa
     { key: "audit", label: "Рыночный аудит", Icon: ClipboardList, disabled: true, status: "скоро" },
     canManage ? { key: "admin", label: "Администрирование", Icon: Settings } : null,
   ].filter(Boolean);
-  const cabinetScreens = new Set(["cabinets", "client", "seller", "card"]);
+  const toggleLabel = expanded ? "Свернуть меню" : "Развернуть меню";
+  const ToggleIcon = expanded ? (compact ? X : PanelLeftClose) : Menu;
+
+  function collapse() {
+    toggleRef.current?.focus();
+    onExpandedChange(false);
+  }
+
   return (
-    <aside className="rail">
+    <aside className="rail" onKeyDown={(event) => {
+      if (event.key === "Escape" && expanded) {
+        event.preventDefault();
+        collapse();
+      }
+    }} onBlur={(event) => {
+      if (compact && expanded && !event.currentTarget.contains(event.relatedTarget)) onExpandedChange(false);
+    }}>
       <div className="rail-brand">
-        <div className="brand-mark">WO</div>
-        <div>
-          <strong>OptiCards</strong>
-          <span>React</span>
-        </div>
+        <div className="rail-wordmark"><OptiCardsMark /><strong>OptiCards</strong></div>
+        <button ref={toggleRef} className="rail-toggle" type="button" aria-label={toggleLabel} title={toggleLabel}
+          aria-controls="app-navigation" aria-expanded={expanded} onClick={() => onExpandedChange(!expanded)}>
+          <ToggleIcon size={20} aria-hidden="true" />
+        </button>
       </div>
-      <nav className="nav">
-        {nav.map(({ key, label, Icon, disabled, status }) => (
-          <button
-            key={key}
-            className={(screen === key || (key === "cabinets" && cabinetScreens.has(screen)) || (key === "admin" && screen === "settings")) ? "active" : ""}
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              if (!disabled) {
-                onNavigate(key);
-              }
-            }}
-          >
-            <Icon size={17} />
-            <span>{label}</span>
-            {status ? <span className="nav-status">{status}</span> : null}
-          </button>
-        ))}
-      </nav>
-      <button
-        className={`help-switch ${helpEnabled ? "active" : ""}`}
-        type="button"
-        onClick={() => onHelpToggle(!helpEnabled)}
-        aria-pressed={helpEnabled}
-      >
-        <span className="switch-track"><span /></span>
-        <div>
-          <strong>Подсказки</strong>
-          <em>{helpEnabled ? "включены" : "выключены"}</em>
+      <div className="rail-menu" id="app-navigation" hidden={!expanded}>
+        <nav className="nav" aria-label="Главное меню">
+          {nav.map(({ key, label, Icon, disabled, status }) => {
+            const active = screen === key || (key === "cabinets" && cabinetScreens.has(screen)) || (key === "admin" && screen === "settings");
+            return (
+              <button key={key} className={active ? "active" : ""} type="button" disabled={disabled} aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  if (compact) collapse();
+                  onNavigate(key);
+                }}>
+                <Icon size={17} aria-hidden="true" />
+                <span>{label}</span>
+                {status ? <span className="nav-status">{status}</span> : null}
+              </button>
+            );
+          })}
+        </nav>
+        <button
+          className={`help-switch ${helpEnabled ? "active" : ""}`}
+          type="button"
+          onClick={() => onHelpToggle(!helpEnabled)}
+          aria-pressed={helpEnabled}
+        >
+          <span className="switch-track" aria-hidden="true"><span /></span>
+          <div>
+            <strong>Подсказки</strong>
+            <em>{helpEnabled ? "включены" : "выключены"}</em>
+          </div>
+        </button>
+        <div className="rail-user">
+          <div className="avatar" aria-hidden="true">{initials(user.full_name)}</div>
+          <div>
+            <strong>{user.full_name}</strong>
+            <span>{user.role}</span>
+          </div>
         </div>
-      </button>
-      <div className="rail-user">
-        <div className="avatar">{initials(user.full_name)}</div>
-        <div>
-          <strong>{user.full_name}</strong>
-          <span>{user.role}</span>
-        </div>
+        <button className="btn ghost rail-logout" type="button" onClick={onLogout}>
+          <LogOut size={17} aria-hidden="true" />
+          Выйти
+        </button>
       </div>
-      <button className="btn ghost rail-logout" type="button" onClick={onLogout}>
-        <LogOut size={17} />
-        Выйти
-      </button>
     </aside>
   );
 }
@@ -8590,7 +8686,25 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
   const sourceStoreUrl = String(portal.storeUrl || "").trim();
   const sourceManualText = String(portal.manualSource || "").trim();
   const [sellerConnection, setSellerConnection] = useState(null);
-  const hasSellerApi = Boolean(portal.ozonApiConnected || sellerConnection?.hasCredentials);
+  const connectionPath = `/api/portals/${encodeURIComponent(portal.id)}/ozon-connection`;
+  const connection = sellerConnection?.path === connectionPath ? sellerConnection.data : null;
+  const connectionStatus = sellerConnection?.path === connectionPath ? sellerConnection.status : "loading";
+  const hasSellerApi = connection ? connection.hasCredentials : Boolean(portal.ozonApiConnected);
+  function updateSellerConnection(data) {
+    setSellerConnection({ path: connectionPath, data, status: "loaded" });
+  }
+  useEffect(() => {
+    if (portal.isDemo) return;
+    const controller = new AbortController();
+    apiRequest(connectionPath, { signal: controller.signal })
+      .then(({ connection: data }) => {
+        if (!controller.signal.aborted) setSellerConnection({ path: connectionPath, data, status: "loaded" });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSellerConnection({ path: connectionPath, data: null, status: "error" });
+      });
+    return () => controller.abort();
+  }, [connectionPath, portal.isDemo]);
   const sourceConfigured = hasSellerApi || Boolean(sourceStoreUrl || sourceManualText);
   const [sellerApiLoading, setSellerApiLoading] = useState(false);
   const [sellerApiError, setSellerApiError] = useState("");
@@ -9252,39 +9366,27 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
     });
   }
 
-  const ozonRouteRows = [
-    { title: "Кабинет Ozon", status: "создан", className: "active" },
-    { title: "Источник Ozon", status: sourceConfigured ? "задан" : "не задан", className: sourceConfigured ? "active" : "paused" },
-    { title: "Карточки Ozon", status: portal.realCards?.length ? "загружены" : sourceConfigured ? "следующий шаг" : "после источника", className: portal.realCards?.length ? "active" : "pending" },
-    { title: "СЯ через MPStats", status: "keyword-база", className: "pending" },
-    { title: "Задачи Ozon", status: "после карточек", className: "pending" },
-    { title: "Отчеты Ozon", status: "клиентский XLSX", className: "active" },
-  ];
   const sourceDescription = hasSellerApi
     ? "Карточки загружаются напрямую через Ozon Seller API: названия, описания, фото, характеристики, цены и остатки. MPStats используется отдельно для семантики."
     : sourceConfigured
     ? "Карточки загружаются через MPStats по ссылке на магазин, бренд, продавца, Seller ID или SKU. Для загрузки напрямую из Ozon сохраните Client-Id и API-ключ в блоке ниже."
     : "Укажите ссылку на магазин, Seller ID, список SKU или исходные данные клиента для загрузки карточек через MPStats. Client-Id и API-ключ Ozon можно добавить в отдельном блоке ниже.";
   const ozonTasks = Array.isArray(ozonWorkState.tasks) ? ozonWorkState.tasks : [];
-  const ozonActiveTasks = ozonTasks.filter((task) => !["approved", "done", "skipped"].includes(task.status)).length;
-  const ozonSubmittedTasks = ozonTasks.filter((task) => task.status === "submitted").length;
+  const { settingsRef, showCrmSettings } = useSellerCabinetSettings(activeSellerTab, setSellerTab);
+  const sourceLabel = hasSellerApi
+    ? (connection && connection.status !== "verified" ? "Ozon Seller API · требует проверки" : "Ozon Seller API · чтение")
+    : sourceConfigured ? "MPStats" : "Источник не задан";
+  const refreshBusy = sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving";
+  const refreshCardsButton = canManage && sourceConfigured ? (
+    <button className={loadingButtonClass("btn", refreshBusy)} type="button" onClick={refreshOzonCards} disabled={refreshBusy || portal.isDemo} aria-busy={refreshBusy || undefined}>
+      <RefreshCw size={16} />{sellerApiLoading ? "Загружаем из Ozon" : probeStatus === "loading" ? "Ищем данные" : probeSaveStatus === "saving" ? "Сохраняем" : "Обновить карточки"}
+    </button>
+  ) : null;
   const semanticImportBusy = ["reading", "previewing", "applying"].includes(semanticImportStatus);
 
   return (
-    <section className="screen active marketplace-theme-ozon">
-      <header className="topbar">
-        <div className="title">
-          <div className="seller-title-row"><span className="marketplace-label">Ozon</span>
-            <h1>{displayName}</h1>
-          </div>
-          <p>{scopeLabel} · {hasSellerApi ? "Ozon Seller API · только чтение" : "без API"} · ответственный {owner?.full_name || "не назначен"}</p>
-        </div>
-        <div className="toolbar">
-          <button className="btn ghost" type="button" onClick={onBack}><ArrowLeft size={17} />Клиент</button>
-          {canManage && hasSellerApi ? <button className={loadingButtonClass("btn", sellerApiLoading)} type="button" onClick={refreshOzonSellerCards} disabled={sellerApiLoading || portal.isDemo} aria-busy={sellerApiLoading || undefined}><RefreshCw size={17} />{sellerApiLoading ? "Загружаем из Ozon" : "Обновить карточки"}</button> : null}
-          <button className="btn primary" type="button" onClick={() => setFilesOpen(true)}><Download size={17} />Выгрузки</button>
-        </div>
-      </header>
+    <section className="screen active marketplace-theme-ozon seller-cabinet">
+      <SellerCabinetHeader marketplace="Ozon" name={displayName} scope={scopeLabel} source={sourceLabel} onBack={onBack} activeTab={activeSellerTab} onTabChange={setSellerTab} />
       {filesOpen ? (
         <CabinetFilesDialog
           portalId={portal.id}
@@ -9297,7 +9399,7 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
           revision={semanticImportStatus === "applied" ? semanticImportPreview : null}
           loadAvailability={loadCabinetFileAvailability}
         >
-          {(availability) => (
+          {() => (
             <section className="cabinet-files-content">
               <details className="cabinet-files-import"><summary><Upload size={16} />Загрузить согласованное СЯ</summary><SemanticCoreImportPanel
                 status={semanticImportStatus}
@@ -9317,198 +9419,109 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
       ) : null}
 
       <div className="content">
-        {sellerApiError ? <div className="form-error" role="alert">{sellerApiError}</div> : null}
         <div className="seller-layout">
           <div className="seller-main">
-            <WorkspaceTabs items={sellerWorkspaceTabs} active={activeSellerTab} onChange={setSellerTab} ariaLabel="Разделы Ozon-кабинета" />
-            <HelpHint enabled={helpEnabled} title="Ozon">
-              Кабинет работает на данных Ozon Seller API или MPStats. Карточки, задачи и отчетные периоды хранятся в отдельном Ozon-контуре, а семантика честно помечает источник keyword-базы.
-            </HelpHint>
-
-            {canManage ? (
-              <details className="cabinet-management" open={nameEditing || sourceEditing || undefined}>
-                <summary>
-                  <div>
-                    <Settings size={17} />
-                    <strong>Настройки кабинета</strong>
-                    <span>Название, сделка Б24, контакты и API</span>
-                  </div>
-                </summary>
-                <div className="cabinet-management-body">
-                  <CrmBindingSettings portal={portal} apiRequest={apiRequest} onUpdated={onPortalUpdated}/>
-                  <div className="management-row">
-                    <div>
-                      <strong>Название кабинета</strong>
-                      <span>Переименовать кабинет без изменения карточек и задач.</span>
-                    </div>
-                    {nameEditing ? (
-                      <div className="seller-name-editor">
-                        <input value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={120} autoFocus />
-                        <button className={loadingButtonClass("btn primary", nameSaving)} type="button" onClick={saveNameDraft} disabled={nameSaving} aria-busy={nameSaving || undefined}>
-                          {nameSaving ? "Сохраняем" : "Сохранить"}
-                        </button>
-                        <button className="btn ghost" type="button" onClick={() => { setNameDraft(displayName); setNameEditing(false); }} disabled={nameSaving}>Отмена</button>
-                      </div>
-                    ) : (
-                      <button className="btn" type="button" onClick={() => setNameEditing(true)}><Pencil size={16} />Редактировать</button>
-                    )}
-                  </div>
-                  <details className="management-subpanel" open={sourceEditing || !sourceConfigured || undefined}>
-                    <summary><Store size={16} />Источник данных</summary>
-                    <div className="management-subpanel-body">
-                      <p>{sourceDescription}</p>
-                      {sourceEditing ? (
-                        <div className="ozon-source-editor">
-                          <label className="field-label">
-                            Ссылка, Seller ID или ориентир Ozon
-                            <input value={sourceDraft.storeUrl} onChange={(event) => updateSourceDraft("storeUrl", event.target.value)} placeholder="https://www.ozon.ru/seller/... или Seller ID" disabled={sourceSaving} />
-                          </label>
-                          <label className="field-label">
-                            Что есть на старте
-                            <textarea value={sourceDraft.manualSource} onChange={(event) => updateSourceDraft("manualSource", event.target.value)} placeholder="Например: список SKU, ссылка на витрину, файл клиента или комментарий по тестовой пачке." disabled={sourceSaving} />
-                          </label>
-                          <div className="team-editor-actions">
-                            <button className={loadingButtonClass("btn primary", sourceSaving)} type="button" onClick={saveSourceDraft} disabled={sourceSaving} aria-busy={sourceSaving || undefined}>
-                              <Save size={16} />{sourceSaving ? "Сохраняем" : "Сохранить источник"}
-                            </button>
-                            <button className="btn ghost" type="button" onClick={() => { setSourceDraft({ storeUrl: sourceStoreUrl, manualSource: sourceManualText }); setSourceEditing(false); }} disabled={sourceSaving}>Отмена</button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="manual-source-box ozon-source-box">
-                          <div className="manual-source-row">
-                            <span>Ozon ориентир</span>
-                            {sourceStoreUrl ? (
-                              sourceSafeUrl ? <a href={sourceSafeUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} />{sourceStoreUrl}</a> : <strong>{sourceStoreUrl}</strong>
-                            ) : <strong>не указан</strong>}
-                          </div>
-                          <div className="manual-source-row">
-                            <span>Исходные данные</span>
-                            <p>{sourceManualText || "Пока не описаны"}</p>
-                          </div>
-                          <div className="manual-source-actions">
-                            <button className="btn" type="button" onClick={() => setSourceEditing(true)}><Pencil size={16} />Редактировать источник</button>
-                          </div>
-                        </div>
-                      )}
-                      <div className="panel-actions ozon-source-actions">
-                        <button className={loadingButtonClass("btn primary", sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving")} type="button" onClick={refreshOzonCards} disabled={!canManage || !sourceConfigured || sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving"} aria-busy={sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving" || undefined}>
-                          <RefreshCw size={16} />{sellerApiLoading ? "Загружаем из Ozon" : probeStatus === "loading" ? "Ищем данные" : probeSaveStatus === "saving" ? "Сохраняем" : "Обновить карточки"}
-                        </button>
-                        {!hasSellerApi ? <button className="btn" type="button" onClick={() => runOzonMpstatsProbe({ autoSave: false })} disabled={!canManage || !sourceConfigured || sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving"}>
-                          <Search size={16} />Проверить источник
-                        </button> : null}
-                      </div>
-                      {!sourceConfigured ? (
-                        <div className="empty-state compact">
-                          <strong>Источник Ozon не задан</strong>
-                          <span>Укажите ссылку на продавца, Seller ID, SKU/Ozon ID или offer ID. После этого MPStats-проверка станет доступна.</span>
-                        </div>
-                      ) : null}
-                      {!hasSellerApi ? <OzonMpstatsProbeResult
-                        result={probeResult}
-                        status={probeStatus}
-                        canSave={canManage && Array.isArray(probeResult?.cards) && probeResult.cards.length > 0}
-                        saveStatus={probeSaveStatus}
-                        onSave={saveOzonProbeCards}
-                      /> : null}
-                    </div>
-                  </details>
-                  <OzonConnectionPanel key={portal.id} portalId={portal.id} isDemo={portal.isDemo} onConnectionChange={setSellerConnection} onConnected={refreshOzonSellerCards} />
-                  <details className="management-subpanel">
-                    <summary><Settings size={16} />Контур Ozon</summary>
-                    <div className="security-inline-list">
-                      <div><span>Ozon Seller API</span><strong>доступ настраивается выше</strong></div>
-                      <div><span>Контур данных</span><strong>только Ozon snapshot</strong></div>
-                      <div><span>MPStats</span><strong>keyword-база для СЯ</strong></div>
-                    </div>
-                  </details>
-                </div>
-              </details>
-            ) : null}
-
             {activeSellerTab === "cabinet" ? (
               <>
-                <section className="workspace-strip">
-                  <div className="strip-head">
-                    <div>
-                      <h2>Обзор кабинета</h2>
-                      <p>Фактическое состояние источника данных, карточек и задач.</p>
-                    </div>
-                    <Tag tone="blue">рабочий поток</Tag>
-                  </div>
-                  <div className="summary-grid">
-                    <Metric label="Карточек в кабинете" value={formatNumber(portal.cardCount)} />
-                    <Metric label="К проверке" value={formatNumber(portal.problemCount)} />
-                    <Metric label="Активные задачи" value={formatNumber(ozonActiveTasks)} />
-                    <Metric label="На согласовании" value={formatNumber(ozonSubmittedTasks)} />
-                  </div>
-                </section>
-
-                <div className="seller-context-grid">
-                  <section className="workspace-strip project-strip">
-                    <div className="panel-title-row">
+                <SellerCabinetOverview cardCount={portal.cardCount} onOpenTasks={() => setSellerTab("tasks")} />
+                <SellerCabinetSettings settingsRef={settingsRef} canManage={canManage} owner={owner} team={team} teamEditing={teamEditing} teamDraft={teamDraft}
+                  teamSaving={teamSaving} displayUsers={displayUsers} findUser={findUser} onEditTeam={() => setTeamEditing(true)}
+                  onUpdateTeamDraft={updateTeamDraft} onSaveTeam={saveTeamDraft} onCancelTeam={() => { setTeamDraft(team); setTeamEditing(false); }}>
+                  {canManage ? <>
+                    <CrmBindingSettings key={portal.id} portal={portal} apiRequest={apiRequest} onUpdated={onPortalUpdated}/>
+                    <div className="management-row">
                       <div>
-                        <h2>Состав проекта</h2>
-                        <p>Команда Ozon-кабинета внутри клиента.</p>
+                        <strong>Название кабинета</strong>
+                        <span>Переименовать кабинет без изменения карточек и задач.</span>
                       </div>
-                      {!teamEditing && canManage ? <button className="btn" type="button" onClick={() => setTeamEditing(true)}>Редактировать</button> : null}
+                      {nameEditing ? (
+                        <div className="seller-name-editor">
+                          <input value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={120} autoFocus />
+                          <button className={loadingButtonClass("btn primary", nameSaving)} type="button" onClick={saveNameDraft} disabled={nameSaving} aria-busy={nameSaving || undefined}>
+                            {nameSaving ? "Сохраняем" : "Сохранить"}
+                          </button>
+                          <button className="btn ghost" type="button" onClick={() => { setNameDraft(displayName); setNameEditing(false); }} disabled={nameSaving}>Отмена</button>
+                        </div>
+                      ) : (
+                        <button className="btn" type="button" onClick={() => setNameEditing(true)}><Pencil size={16} />Редактировать</button>
+                      )}
                     </div>
-                    {!teamEditing ? (
-                      <div className="project-team-list compact">
-                        {Object.entries(projectRoleLabels).map(([roleKey, label]) => {
-                          const user = findUser(team[roleKey]);
-                          return (
-                            <div className="project-team-row" key={roleKey}>
-                              <span>{label}</span>
-                              <strong>{user?.full_name || "Не назначен"}</strong>
-                              <small>{user?.role || "Выберите сотрудника"}</small>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="team-editor compact">
-                        {Object.entries(projectRoleLabels).map(([roleKey, label]) => {
-                          const users = displayUsers.filter((user) => userCanFillProjectRole(user, roleKey));
-                          return (
-                            <label className="team-editor-row" key={roleKey}>
-                              <span>{label}</span>
-                              <select className="select" value={teamDraft[roleKey] || ""} onChange={(event) => updateTeamDraft(roleKey, event.target.value)} disabled={teamSaving}>
-                                <option value="">Не назначен</option>
-                                {users.map((user) => <option value={user.login} key={user.login}>{user.full_name}</option>)}
-                              </select>
+                    <details className="management-subpanel" data-cabinet-setting="source" open={sourceEditing || !sourceConfigured || undefined}>
+                      <summary><Store size={16} />Источник данных</summary>
+                      <div className="management-subpanel-body">
+                        <p>{sourceDescription}</p>
+                        {sourceEditing ? (
+                          <div className="ozon-source-editor">
+                            <label className="field-label">
+                              Ссылка, Seller ID или ориентир Ozon
+                              <input value={sourceDraft.storeUrl} onChange={(event) => updateSourceDraft("storeUrl", event.target.value)} placeholder="https://www.ozon.ru/seller/... или Seller ID" disabled={sourceSaving} />
                             </label>
-                          );
-                        })}
-                        <div className="team-editor-actions">
-                          <button className={loadingButtonClass("btn primary", teamSaving)} type="button" onClick={saveTeamDraft} disabled={teamSaving} aria-busy={teamSaving || undefined}>{teamSaving ? "Сохраняем" : "Сохранить состав"}</button>
-                          <button className="btn ghost" type="button" onClick={() => { setTeamDraft(team); setTeamEditing(false); }} disabled={teamSaving}>Отмена</button>
+                            <label className="field-label">
+                              Что есть на старте
+                              <textarea value={sourceDraft.manualSource} onChange={(event) => updateSourceDraft("manualSource", event.target.value)} placeholder="Например: список SKU, ссылка на витрину, файл клиента или комментарий по тестовой пачке." disabled={sourceSaving} />
+                            </label>
+                            <div className="team-editor-actions">
+                              <button className={loadingButtonClass("btn primary", sourceSaving)} type="button" onClick={saveSourceDraft} disabled={sourceSaving} aria-busy={sourceSaving || undefined}>
+                                <Save size={16} />{sourceSaving ? "Сохраняем" : "Сохранить источник"}
+                              </button>
+                              <button className="btn ghost" type="button" onClick={() => { setSourceDraft({ storeUrl: sourceStoreUrl, manualSource: sourceManualText }); setSourceEditing(false); }} disabled={sourceSaving}>Отмена</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="manual-source-box ozon-source-box">
+                            <div className="manual-source-row">
+                              <span>Ozon ориентир</span>
+                              {sourceStoreUrl ? (
+                                sourceSafeUrl ? <a href={sourceSafeUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} />{sourceStoreUrl}</a> : <strong>{sourceStoreUrl}</strong>
+                              ) : <strong>не указан</strong>}
+                            </div>
+                            <div className="manual-source-row">
+                              <span>Исходные данные</span>
+                              <p>{sourceManualText || "Пока не описаны"}</p>
+                            </div>
+                            <div className="manual-source-actions">
+                              <button className="btn" type="button" onClick={() => setSourceEditing(true)}><Pencil size={16} />Редактировать источник</button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="panel-actions ozon-source-actions">
+                          {!hasSellerApi ? <button className="btn" type="button" onClick={() => runOzonMpstatsProbe({ autoSave: false })} disabled={!canManage || !sourceConfigured || sellerApiLoading || probeStatus === "loading" || probeSaveStatus === "saving"}>
+                            <Search size={16} />Проверить источник
+                          </button> : null}
                         </div>
                       </div>
-                    )}
-                  </section>
-
-                </div>
-
-                <SellerCommandCenter
-                  marketplace="Ozon"
-                  cardsCount={portal.cardCount}
-                  issueCount={portal.problemCount}
-                  activeTaskCount={ozonActiveTasks}
-                  submittedCount={ozonSubmittedTasks}
-                  sourceStatus={hasSellerApi ? "Ozon Seller API" : sourceConfigured ? "MPStats" : "не задан"}
-                  onOpenTasks={() => setSellerTab("tasks")}
-                  onOpenReports={() => setSellerTab("reports")}
-                  onOpenWorkPeriods={() => setSellerTab("work-periods")}
-                />
+                    </details>
+                    <OzonConnectionPanel key={portal.id} path={connectionPath} isDemo={portal.isDemo} connection={connection} connectionStatus={connectionStatus} onConnectionChange={updateSellerConnection} onConnected={refreshOzonSellerCards} />
+                    <details className="management-subpanel">
+                      <summary><Settings size={16} />Контур Ozon</summary>
+                      <div className="security-inline-list">
+                        <div><span>Ozon Seller API</span><strong>доступ настраивается выше</strong></div>
+                        <div><span>Контур данных</span><strong>только Ozon snapshot</strong></div>
+                        <div><span>MPStats</span><strong>keyword-база для СЯ</strong></div>
+                      </div>
+                    </details>
+                  </> : null}
+                </SellerCabinetSettings>
 
                 <OzonCardsPanel
                   workPeriods={workPeriods}
                   workPeriodsStatus={workPeriodsStatus}
                   onLinkTaskGroup={linkOzonTaskGroupToWorkPeriod}
                   hasSellerApi={hasSellerApi}
+                  sourceConfigured={sourceConfigured}
                   cards={portal.realCards || []}
+                  refreshButton={refreshCardsButton}
+                  configureSource={canManage ? () => openSellerSettings(settingsRef.current, "source") : null}
+                  refreshStatus={<>
+                    {sellerApiError ? <div className="form-error" role="alert">{sellerApiError}</div> : null}
+                    {!hasSellerApi ? <OzonMpstatsProbeResult
+                      result={probeResult}
+                      status={probeStatus}
+                      canSave={canManage && Array.isArray(probeResult?.cards) && probeResult.cards.length > 0}
+                      saveStatus={probeSaveStatus}
+                      onSave={saveOzonProbeCards}
+                    /> : null}
+                  </>}
                   portalId={portal.id}
                   workState={ozonWorkState}
                   workStatus={ozonWorkStatus}
@@ -9520,29 +9533,12 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
                   onNotice={onNotice}
                   onOpenTasks={() => setSellerTab("tasks")}
                 />
-                <details className="cabinet-route">
-                  <summary><span>Маршрут Ozon</span><ChevronRight size={17} /></summary>
-                  <section className="workspace-strip">
-                  <div className="strip-head">
-                    <div>
-
-                      <p>Форма работы единая с остальными кабинетами, но карточки, задачи и отчеты хранятся в Ozon-контуре.</p>
-                    </div>
-                    <Tag tone="blue">{ozonRouteRows.filter((step) => step.className === "active").length} из {ozonRouteRows.length}</Tag>
-                  </div>
-                  <div className="pipeline">
-                    {ozonRouteRows.map((step) => (
-                      <div className={`step ${step.className}`} key={step.title}>
-                        <strong>{step.title}</strong>
-                        <span>{step.status}</span>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-                </details>
               </>
             ) : null}
 
+            {activeSellerTab === "tasks" ? <div className="seller-result-actions">
+              <button className="btn" type="button" onClick={() => setFilesOpen(true)}><Download size={17} />Выгрузки кабинета</button>
+            </div> : null}
             {activeSellerTab === "tasks" && !portal.isDemo ? <ContentWorkflow portal={portal} cards={portal.realCards || []} onOpenCard={onOpenCard} apiRequest={apiRequest} onNotice={onNotice} mode="tasks" /> : null}
             {activeSellerTab === "tasks" && !portal.isDemo ? <SemanticJobsList portalId={portal.id} onOpen={(key) => {
               const card = (portal.realCards || []).find((item) => ozonCardStableKey(item) === key);
@@ -9558,12 +9554,6 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
                 semanticDrafts={ozonSemanticDrafts}
                 cardDrafts={ozonCardDrafts}
                 draftStatus={ozonDraftStatus}
-                semanticImportStatus={semanticImportStatus}
-                semanticImportError={semanticImportError}
-                semanticImportPreview={semanticImportPreview}
-                semanticImportDisabled={portal.isDemo || semanticImportBusy}
-                onPickSemanticImportFile={previewOzonPortalSemanticImport}
-                onApplySemanticImport={applyOzonPortalSemanticImport}
                 workPeriods={workPeriods}
                 workPeriodsStatus={workPeriodsStatus}
                 taskActionStatus={taskActionStatus}
@@ -9576,7 +9566,7 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
                 onDeleteTask={deleteOzonTask}
               />
             ) : null}
-            {activeSellerTab === "mail" ? <ClientMail key={portal.id} portal={portal} apiRequest={apiRequest} /> : null}
+            {activeSellerTab === "mail" ? <ClientMail key={portal.id} portal={portal} apiRequest={apiRequest} onOpenCrmSettings={showCrmSettings} /> : null}
             {activeSellerTab === "reports" ? (
               <OzonReportsPanel portal={portal} cards={portal.realCards || []} onNotice={onNotice} helpEnabled={helpEnabled} />
             ) : null}
@@ -9590,34 +9580,22 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
   );
 }
 
-function OzonConnectionPanel({ portalId, isDemo = false, onConnectionChange, onConnected }) {
-  const [connection, setConnection] = useState(null);
+function OzonConnectionPanel({ path, isDemo = false, connection, connectionStatus, onConnectionChange, onConnected }) {
   const [clientId, setClientId] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [busy, setBusy] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
-  const path = `/api/portals/${encodeURIComponent(portalId)}/ozon-connection`;
-  useEffect(() => {
-    let active = true;
-    if (isDemo) { setBusy(false); return () => { active = false; }; }
-    apiRequest(path).then((result) => {
-      if (active) { setConnection(result.connection); onConnectionChange?.(result.connection); }
-    }).catch(() => {
-      if (active) setMessage("Не удалось загрузить состояние подключения.");
-    }).finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, [path, isDemo]);
+  const busy = submitting || (!isDemo && connectionStatus === "loading");
 
   async function submit(action) {
     if (busy || isDemo) return;
-    setBusy(true);
+    setSubmitting(true);
     setMessage("");
     try {
       const result = await apiRequest(path, {
         method: "POST",
         body: JSON.stringify(action === "check" ? { action } : { action, clientId, apiKey }),
       });
-      setConnection(result.connection);
       onConnectionChange?.(result.connection);
       if (action === "connect") { setClientId(""); setApiKey(""); }
       setMessage(`Доступ к списку товаров проверен: ${formatNumber(result.productCount)} товаров. ${action === "connect" ? "Ключ сохранён." : ""}`);
@@ -9636,14 +9614,14 @@ function OzonConnectionPanel({ portalId, isDemo = false, onConnectionChange, onC
         forbidden: "Недостаточно прав для изменения подключения этого кабинета.",
       };
       setMessage(messages[error.message] || "Проверка Ozon недоступна. Сохранённый ключ не заменён. Повторите позднее.");
-      try { const result = await apiRequest(path); setConnection(result.connection); } catch { /* Keep the previous metadata. */ }
+      try { const result = await apiRequest(path); onConnectionChange?.(result.connection); } catch { /* Keep the previous metadata. */ }
     } finally {
-      setBusy(false);
+      setSubmitting(false);
     }
   }
 
   return (
-    <details className="management-subpanel">
+    <details className="management-subpanel" data-cabinet-setting="ozon-api">
       <summary><KeyRound size={16} />Подключение Ozon Seller API <Tag tone={connection?.status === "verified" ? "green" : "amber"}>{connection?.status === "verified" ? "Проверен" : connection?.hasCredentials ? "Требует проверки" : "Не подключён"}</Tag></summary>
       <div className="management-subpanel-body">
         <p>Укажите доступ к этому Ozon-кабинету. После сохранения доступа загрузим карточки через Seller API. В дальнейшем используйте «Обновить карточки».</p>
@@ -9660,6 +9638,7 @@ function OzonConnectionPanel({ portalId, isDemo = false, onConnectionChange, onC
             <button className="btn" type="button" onClick={() => submit("check")} disabled={busy || isDemo || !connection?.hasCredentials}><RefreshCw size={16} />Проверить сохранённый доступ</button>
           </div>
           {connection?.lastCheckedAt ? <p className="status-note">Последняя проверка: {new Date(`${connection.lastCheckedAt.replace(" ", "T")}Z`).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК</p> : null}
+          {connectionStatus === "error" && !message ? <p className="status-note" role="status">Не удалось загрузить состояние подключения.</p> : null}
           {message ? <p className="status-note" role="status">{message}</p> : null}
         </form>
       </div>
@@ -10959,7 +10938,7 @@ function OzonReportsPanel({ portal, cards, onNotice, helpEnabled = false }) {
   );
 }
 
-function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, onNotice, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
+function OzonCardsPanel({ cards, portalId, hasSellerApi = false, sourceConfigured = false, configureSource, refreshButton, refreshStatus, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, onNotice, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
   const [query, setQuery] = useState("");
   const [bulkNumbers, setBulkNumbers] = useState("");
   const [issueFilter, setIssueFilter] = useState("all");
@@ -10976,15 +10955,15 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
   const contentDraftMap = ozonDraftMap(cardDrafts);
   if (!visibleCards.length) {
     return (
-      <OzonPlaceholderPanel
-        title="Карточки Ozon"
-        copy={hasSellerApi ? "Нажмите «Обновить карточки»: получим товары напрямую через Ozon Seller API." : "В кабинете пока нет сохранённых Ozon-карточек. Укажите источник для MPStats или подключите Seller API в настройках."}
-        tag="нет данных"
-        steps={hasSellerApi ? ["1. Нажмите «Обновить карточки».", "2. После загрузки выберите карточки для работы."] : [
-          "1. Проверьте источник Ozon в настройках кабинета.",
-          "2. Нажмите «Обновить карточки» или подключите Seller API.",
-        ]}
-      />
+      <section className="workspace-strip ozon-cards-workspace">
+        <div className="strip-head"><h2>Карточки Ozon</h2>{refreshButton}</div>
+        {refreshStatus}
+        <div className="empty-state compact">
+          <strong>Карточки ещё не загружены</strong>
+          {sourceConfigured ? <span>{refreshButton ? "Обновите список, чтобы загрузить карточки." : "Обновление выполняет сотрудник с доступом к настройкам кабинета."}</span> :
+            configureSource ? <button className="btn" type="button" onClick={configureSource}>Настроить источник</button> : <span>Источник данных настраивает ответственный за кабинет.</span>}
+        </div>
+      </section>
     );
   }
   const normalizedQuery = query.trim().toLowerCase();
@@ -11166,8 +11145,9 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
           <h2>Карточки Ozon</h2>
           <p>Выберите товары для работы с семантикой и контентом.</p>
         </div>
-        <Tag tone="blue">{formatNumber(visibleCards.length)}</Tag>
+        {refreshButton}
       </div>
+      {refreshStatus}
 
       <div className="cards-workspace">
         <div className="cards-control-panel ozon-cards-control-panel">
@@ -11345,7 +11325,7 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
   );
 }
 
-function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", semanticImportStatus = "", semanticImportError = "", semanticImportPreview = null, semanticImportDisabled = false, onPickSemanticImportFile, onApplySemanticImport, workPeriods = [], workPeriodsStatus = "idle", taskActionStatus = "", onOpenCard, onUpdateTaskStatus, onUpdateTaskGroupStatus, onLinkTaskGroup, onUnlinkTaskGroup, onDeleteTaskGroup, onDeleteTask }) {
+function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", workPeriods = [], workPeriodsStatus = "idle", taskActionStatus = "", onOpenCard, onUpdateTaskStatus, onUpdateTaskGroupStatus, onLinkTaskGroup, onUnlinkTaskGroup, onDeleteTaskGroup, onDeleteTask }) {
   const tasks = Array.isArray(workState?.tasks) ? workState.tasks : [];
   const taskCardCount = new Set(tasks.map((task) => task.cardKey)).size;
   const events = Array.isArray(workState?.recentEvents) ? workState.recentEvents : [];
@@ -11435,17 +11415,6 @@ function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, w
           <strong>{formatNumber(withoutSemanticTasks.length)}</strong>
         </div>
       </div>
-
-      <SemanticCoreImportPanel
-        status={semanticImportStatus}
-        error={semanticImportError}
-        preview={semanticImportPreview}
-        onPickFile={onPickSemanticImportFile}
-        onApply={onApplySemanticImport}
-        disabled={semanticImportDisabled}
-        title="Загрузить согласованное СЯ"
-        applyTitle="Применить по Ozon-задачам"
-      />
 
       <div className="task-batch-filter" role="group" aria-label="Фильтр Ozon-задач">
         {[
@@ -11763,6 +11732,36 @@ function OzonCardDetailScreen({ card, portal, canManage = false, onBack, backLab
     setOzonCardDraftStatus(draft ? "saved" : "empty");
   }
 
+  const cardContext = (
+    <aside className="detail-aside">
+      <div className={`photo-preview ${photoUrl ? "has-image" : ""}`}>
+        {photoUrl ? <img src={photoUrl} alt={title} loading="eager" decoding="async" /> : <span>OZ</span>}
+      </div>
+      <section className="panel">
+        <h2>Данные карточки</h2>
+        <div className="panel-list">
+          <div className="list-row"><span>Кабинет</span><strong>{portalName}</strong></div>
+          <div className="list-row"><span>SKU Ozon</span><strong>{sku}</strong></div>
+          <div className="list-row"><span>Offer ID</span><strong>{offerId}</strong></div>
+          <div className="list-row"><span>Категория</span><strong>{category}</strong></div>
+          <div className="list-row"><span>Бренд</span><strong>{brand}</strong></div>
+          <div className="list-row"><span>Продавец</span><strong>{sellerName}</strong></div>
+          <div className="list-row"><span>Фото</span><strong>{valueSummary(photos)}</strong></div>
+          <div className="list-row"><span>Характеристики</span><strong>{valueSummary(characteristics)}</strong></div>
+          <div className="list-row"><span>Цена</span><strong>{valueSummary(price)}</strong></div>
+          <div className="list-row"><span>Остаток</span><strong>{valueSummary(stock)}</strong></div>
+          <div className="list-row"><span>Источник</span><strong>{sourceLabel}</strong></div>
+        </div>
+      </section>
+    </aside>
+  );
+  const navigation = <>
+    <WorkspaceTabs items={ozonCardWorkspaceTabs} active={activeTab} onChange={tab=>{if(tab!==activeTab&&mayLeave()){setSemanticDirty(false);setContentDirty(false);setActiveTab(tab)}}} className="detail-tabs" ariaLabel="Разделы Ozon-карточки" />
+    <HelpHint enabled={helpEnabled} title="Ozon-карточка">
+      Экран использует сохраненный Ozon snapshot. Аудит, черновики и экспорты Ozon здесь не запускают логику других маркетплейсов.
+    </HelpHint>
+  </>;
+
   return (
     <section className="screen active marketplace-theme-ozon">
       <header className="topbar">
@@ -11778,34 +11777,14 @@ function OzonCardDetailScreen({ card, portal, canManage = false, onBack, backLab
       </header>
 
       <div className="content">
+        {activeTab === "semantic" ? (
+          <OzonSemanticDraftPanel card={card} portal={portal} canManage={canManage} taskRun={taskRun} onTaskRunNavigate={onTaskRunNavigate}
+            onDirtyChange={setSemanticDirty} onSavingChange={setSemanticSaving} cardContext={cardContext} navigation={navigation} />
+        ) : (
         <div className={`detail-layout ${activeTab==="technical"||contentRun&&activeTab==="changes"?"wide-changes":""}`}>
-          <aside className="detail-aside">
-            <div className={`photo-preview ${photoUrl ? "has-image" : ""}`}>
-              {photoUrl ? <img src={photoUrl} alt={title} loading="eager" decoding="async" /> : <span>OZ</span>}
-            </div>
-            <section className="panel">
-              <h2>Данные карточки</h2>
-              <div className="panel-list">
-                <div className="list-row"><span>Кабинет</span><strong>{portalName}</strong></div>
-                <div className="list-row"><span>SKU Ozon</span><strong>{sku}</strong></div>
-                <div className="list-row"><span>Offer ID</span><strong>{offerId}</strong></div>
-                <div className="list-row"><span>Категория</span><strong>{category}</strong></div>
-                <div className="list-row"><span>Бренд</span><strong>{brand}</strong></div>
-                <div className="list-row"><span>Продавец</span><strong>{sellerName}</strong></div>
-                <div className="list-row"><span>Фото</span><strong>{valueSummary(photos)}</strong></div>
-                <div className="list-row"><span>Характеристики</span><strong>{valueSummary(characteristics)}</strong></div>
-                <div className="list-row"><span>Цена</span><strong>{valueSummary(price)}</strong></div>
-                <div className="list-row"><span>Остаток</span><strong>{valueSummary(stock)}</strong></div>
-                <div className="list-row"><span>Источник</span><strong>{sourceLabel}</strong></div>
-              </div>
-            </section>
-          </aside>
-
+          {cardContext}
           <div className="detail-main">
-            <WorkspaceTabs items={ozonCardWorkspaceTabs} active={activeTab} onChange={tab=>{if(tab!==activeTab&&mayLeave()){setSemanticDirty(false);setContentDirty(false);setActiveTab(tab)}}} className="detail-tabs" ariaLabel="Разделы Ozon-карточки" />
-            <HelpHint enabled={helpEnabled} title="Ozon-карточка">
-              Экран использует сохраненный Ozon snapshot. Аудит, черновики и экспорты Ozon здесь не запускают логику других маркетплейсов.
-            </HelpHint>
+            {navigation}
 
             {activeTab === "card" ? (
               <>
@@ -11924,10 +11903,6 @@ function OzonCardDetailScreen({ card, portal, canManage = false, onBack, backLab
               </>
             ) : null}
 
-            {activeTab === "semantic" ? (
-              <OzonSemanticDraftPanel card={card} portal={portal} canManage={canManage} taskRun={taskRun} onTaskRunNavigate={onTaskRunNavigate} onDirtyChange={setSemanticDirty} onSavingChange={setSemanticSaving} />
-            ) : null}
-
             {activeTab === "audit" ? (
               <OzonAuditPanel card={card} portal={portal} draft={ozonCardDraft} status={ozonCardDraftStatus} onDraftSaved={replaceOzonCardDraft} />
             ) : null}
@@ -11954,12 +11929,13 @@ function OzonCardDetailScreen({ card, portal, canManage = false, onBack, backLab
             ) : null}
           </div>
         </div>
+        )}
       </div>
     </section>
   );
 }
 
-function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = null, onTaskRunNavigate, onDirtyChange, onSavingChange }) {
+function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = null, onTaskRunNavigate, onDirtyChange, onSavingChange, cardContext, navigation }) {
   const rawFields = rawFieldsForCard(card);
   const defaultSeed = [card?.brand || rawFields.brand, ozonCardCategory(card), card?.title || rawFields.title || rawFields.name]
     .filter((item) => item && item !== "Не указано")
@@ -12263,7 +12239,7 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
   const statusTone = ["error", "load-error"].includes(draftStatus) ? "red" : dirty ? "amber" : ["saved", "loaded"].includes(draftStatus) ? "green" : "amber";
   const savedAtLabel = draftUpdatedAt ? new Date(draftUpdatedAt).toLocaleString("ru-RU") : "";
 
-  return (
+  const controls = (
     <section className="workspace-strip ozon-semantic-workspace">
       {runTotal?<section className="task-run-strip">
         <div className="task-run-copy"><span>Проверка СЯ · {runIndex+1} из {runTotal}</span><strong>{taskRun.title}</strong></div>
@@ -12327,113 +12303,86 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
         title="Загрузить согласованное СЯ"
         applyTitle="Применить в Ozon"
       />
-
-      <SemanticWorkSummary
-        title={selectedRows.length ? `${formatNumber(selectedRows.length)} ${pluralRu(selectedRows.length, "запрос", "запроса", "запросов")} выбрано для Ozon` : "Черновик готов к отбору запросов"}
-        copy={removalQueries.length ? `${formatNumber(removalQueries.length)} ${pluralRu(removalQueries.length, "ключ", "ключа", "ключей")} помечено к исключению.` : "Процесс такой же: разобрать текущие ключи, выбрать добавления, отметить исключения и сохранить итоговое СЯ."}
-        items={[
-          {
-            label: "В карточке",
-            value: formatNumber(currentRows.length),
-            note: "из контента Ozon",
-            hint: "Ключи, найденные в текущем названии и описании.",
-          },
-          {
-            label: "В работу",
-            value: formatNumber(selectedRows.length),
-            note: "выбрано",
-            hint: "Запросы, которые попадут в итоговый черновик.",
-          },
-          {
-            label: "Исключить",
-            value: formatNumber(removalQueries.length),
-            note: "ручная пометка",
-            hint: "Ключи текущего контента, которые специалист решил не использовать.",
-          },
-          {
-            label: "Итог",
-            value: formatNumber(finalCount),
-            note: "после правок",
-            hint: "Текущие ключи без исключенных плюс выбранные запросы.",
-          },
-        ]}
-      />
-
+    </section>
+  );
+  const results = (
+    <section className="workspace-strip ozon-semantic-results" aria-label="Результаты подбора запросов Ozon">
       <div className="semantic-final-bar">
         <div>
-          <span>Текущие ключи</span>
+          <span>В карточке</span>
           <strong>{formatNumber(currentRows.length)}</strong>
-          <em>из названия и описания Ozon</em>
         </div>
         <div>
-          <span>К добавлению</span>
+          <span>В работу</span>
           <strong>{formatNumber(selectedRows.length)}</strong>
-          <em>выбрано из рекомендаций</em>
         </div>
         <div>
           <span>К исключению</span>
           <strong>{formatNumber(removalQueries.length)}</strong>
-          <em>ручная пометка</em>
         </div>
         <div>
-          <span>Итоговый черновик</span>
+          <span>Итоговые запросы</span>
           <strong>{formatNumber(finalCount)}</strong>
-          <em>в итоговом СЯ сохранено {savedFinalRows.length}</em>
+          <em>Сохранено {formatNumber(savedFinalRows.length)}</em>
         </div>
       </div>
 
-      <div className="semantic-core-grid">
-        <div className="semantic-keyword-list">
-          <div className="semantic-list-head">
-            <strong>Ключи в карточке Ozon</strong>
-            <span>{formatNumber(currentRows.length)}</span>
-          </div>
-          {currentRows.length ? sortSemanticReviewRows(currentRows, "Ozon").map((item) => {
-            const marked = removalSet.has(semanticQueryKey(item));
-            return (
-              <div className={`semantic-keyword ${marked ? "remove" : ""}`} key={item.query}>
-                <div className="semantic-keyword-main">
-                  <strong>{item.query}</strong>
-                  <em>{marked ? "к исключению" : item.source}</em>
-                </div>
-                <div className="semantic-keyword-actions">
+      <section className="ozon-keyword-group">
+        <div className="ozon-keyword-heading">
+          <h3 id="ozon-current-queries">Ключи в карточке Ozon</h3>
+          <Tag tone="blue">{formatNumber(currentRows.length)}</Tag>
+        </div>
+        {currentRows.length ? (
+          <div className="ozon-keyword-grid" role="region" aria-labelledby="ozon-current-queries" tabIndex={0}>
+            {sortSemanticReviewRows(currentRows, "Ozon").map((item) => {
+              const marked = removalSet.has(semanticQueryKey(item));
+              return (
+                <div className={`semantic-keyword ${marked ? "remove" : ""}`} key={item.query}>
+                  <div className="semantic-keyword-main">
+                    <strong>{item.query}</strong>
+                    {marked ? <em>к исключению</em> : null}
+                  </div>
                   <button className="btn mini" type="button" disabled={saveDisabled} onClick={() => toggleRemoval(item.query)}>
                     {marked ? <RotateCcw size={14} /> : <Trash2 size={14} />}{marked ? "Оставить" : "Исключить"}
                   </button>
                 </div>
-              </div>
-            );
-          }) : <div className="empty-state compact"><span>В текущем Ozon-контенте ключей не найдено.</span></div>}
-        </div>
-
-        {!semanticCore ? <div className="semantic-keyword-list">
-          <div className="semantic-list-head">
-            <strong>Кандидаты к добавлению</strong>
-            <span>{formatNumber(recommendationRows.length)}</span>
+              );
+            })}
           </div>
-          {recommendationRows.length ? sortSemanticReviewRows(recommendationRows, "Ozon").map((item) => {
-            const selected = selectedSet.has(semanticQueryKey(item));
-            return (
-              <div className={`semantic-keyword recommended ${selected ? "selected" : ""}`} key={item.query}>
-                <div className="semantic-keyword-main">
-                  <strong>{item.query}</strong>
-                  <em>{item.source}</em>
+        ) : <div className="empty-state compact"><span>В текущем Ozon-контенте ключей не найдено.</span></div>}
+      </section>
+
+      {!semanticCore ? <section className="ozon-keyword-group">
+        <div className="ozon-keyword-heading">
+          <h3 id="ozon-candidate-queries">Кандидаты к добавлению</h3>
+          <Tag tone="blue">{formatNumber(recommendationRows.length)}</Tag>
+        </div>
+        {recommendationRows.length ? (
+          <div className="ozon-keyword-grid ozon-keyword-grid-actions" role="region" aria-labelledby="ozon-candidate-queries" tabIndex={0}>
+            {sortSemanticReviewRows(recommendationRows, "Ozon").map((item) => {
+              const selected = selectedSet.has(semanticQueryKey(item));
+              return (
+                <div className={`semantic-keyword recommended ${selected ? "selected" : ""}`} key={item.query}>
+                  <div className="semantic-keyword-main">
+                    <strong>{item.query}</strong>
+                    <em>{item.source}</em>
+                  </div>
+                  <div className="semantic-keyword-actions">
+                    <Tag tone={selected ? "green" : "blue"}>{selected ? "в работе" : "кандидат"}</Tag>
+                    <button className="btn mini" type="button" disabled={saveDisabled} onClick={() => toggleSelected(item.query)}>
+                      {selected ? <X size={14} /> : <Plus size={14} />}{selected ? "Убрать" : "Добавить"}
+                    </button>
+                  </div>
                 </div>
-                <div className="semantic-keyword-actions">
-                  <Tag tone={selected ? "green" : "blue"}>{selected ? "в работе" : "кандидат"}</Tag>
-                  <button className="btn mini" type="button" disabled={saveDisabled} onClick={() => toggleSelected(item.query)}>
-                    {selected ? <X size={14} /> : <Plus size={14} />}{selected ? "Убрать" : "Добавить"}
-                  </button>
-                </div>
-              </div>
-            );
-          }) : <div className="empty-state compact"><span>Укажите стартовую фразу и нажмите «Подобрать запросы» или загрузите согласованное СЯ.</span></div>}
-        </div> : null}
-      </div>
+              );
+            })}
+          </div>
+        ) : <div className="empty-state compact"><span>Укажите стартовую фразу и нажмите «Подобрать запросы» или загрузите согласованное СЯ.</span></div>}
+      </section> : null}
       {semanticCore ? <>
-        <details open className="semantic-relevance-group">
+        {selectedRows.length ? <details open className="semantic-relevance-group">
           <summary>В работу · {selectedRows.length}</summary>
-          <div className="semantic-keyword-list">
+          <div className="ozon-keyword-grid ozon-keyword-grid-actions" role="region" aria-label="Выбранные запросы Ozon" tabIndex={0}>
             {sortSemanticReviewRows(selectedRows, "Ozon").slice(0, selectedLimit).map((row) => <div className="semantic-keyword selected" key={semanticQueryKey(row)}>
               <div className="semantic-keyword-main">
                 <strong>{row.query}</strong>
@@ -12444,9 +12393,9 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
               </div>
               <button className="btn mini danger" type="button" disabled={saveDisabled} onClick={() => decideQuery(row, "excluded")}>Исключить</button>
             </div>)}
-            {selectedRows.length > selectedLimit ? <button className="btn mini" type="button" onClick={() => setSelectedLimit((value) => value + 100)}>Показать ещё</button> : null}
           </div>
-        </details>
+          {selectedRows.length > selectedLimit ? <button className="btn mini ozon-keyword-more" type="button" onClick={() => setSelectedLimit((value) => value + 100)}>Показать ещё</button> : null}
+        </details> : null}
         <div className="semantic-seed-row">
           <label className="search-field card-search"><Search size={16} /><input aria-label="Поиск по запросам" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Поиск по запросам" /></label>
           <label className="search-field card-search"><input aria-label="Слова исключения" value={excludeWords} onChange={(event) => setExcludeWords(event.target.value)} placeholder="Слова исключения, до 10" /></label>
@@ -12461,6 +12410,16 @@ function OzonSemanticDraftPanel({ card, portal, canManage = false, taskRun = nul
           formatMeta={(row) => Number(row.ozonCount) > 0 ? `Частота Ozon: ${formatNumber(row.ozonCount)}` : "Частота Ozon не подтверждена"} />
       </> : null}
     </section>
+  );
+  return (
+    <div className="detail-layout ozon-semantic-layout">
+      {cardContext}
+      <div className="detail-main">
+        {navigation}
+        {controls}
+      </div>
+      {results}
+    </div>
   );
 }
 
@@ -12867,7 +12826,7 @@ function WbAutomaticTasksPanel({ portalId, tasks, status, onReload, workPeriods,
   </section>;
 }
 
-function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration = null, currentUser, displayUsers, findUser, canManage = false, onBack, onOpenCard, sellerTab = "cabinet", onSellerTabChange, onOpenModal, onRefreshCards, onResetWork, onUpdateTeam, onUpdateName, onPortalUpdated, onNotice, helpEnabled = false }) {
+function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration = null, currentUser, displayUsers, findUser, canManage = false, onBack, onOpenCard, sellerTab = "cabinet", onSellerTabChange, onOpenModal, onRefreshCards, onResetWork, onUpdateSource, onUpdateTeam, onUpdateName, onPortalUpdated, onNotice, helpEnabled = false }) {
   const owner = findUser(portal.ownerLogin);
   const displayName = portalDisplayName(portal);
   const isApi = portal.mode === "api";
@@ -12876,7 +12835,6 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
   const canRefreshSource = portal.apiConnected || (isManual && Boolean(portal.storeUrl || portal.manualSource));
   const scopeLabel = portal.scope === "selected" ? "выбранные карточки" : "полный магазин";
   const sourceRows = sourceFlowRows(portal, mpstatsIntegration);
-  const workRoute = workRouteRows(portal);
   const team = getPortalTeam(portal);
   const [teamEditing, setTeamEditing] = useState(false);
   const [teamDraft, setTeamDraft] = useState(team);
@@ -12895,7 +12853,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
   const [taskActionStatus, setTaskActionStatus] = useState("");
   const [importJob, setImportJob] = useState(null);
   const [cabinetExportStatus, setCabinetExportStatus] = useState("");
-  const [filesOpen, setFilesOpen] = useState(false);
+  const [filesMode, setFilesMode] = useState("");
   const [contentPublicationStatus, setContentPublicationStatus] = useState("");
   const [contentPublicationPreview, setContentPublicationPreview] = useState(null);
   const [semanticImportStatus, setSemanticImportStatus] = useState("");
@@ -13507,72 +13465,63 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
   const importMessage = ["error", "paused"].includes(importJob?.status) && importJob?.error
     ? `${importJob.message || "Загрузка карточек прервалась"}: ${importJob.error}`
     : importJob?.message || (importRunning ? "MPStats добирает карточки пачками." : "");
-  const sellerActiveTaskCount = (approvalWorkflow.tasks?.length || 0) + automaticTasks.filter((task) => !["approved", "done", "skipped"].includes(task.status)).length;
-  const sellerSubmittedTaskCount = Number(approvalWorkflow.analytics?.pendingCount || 0) + automaticTasks.filter((task) => task.status === "submitted").length;
   const contentPublicationLoading = ["api-loading", "table-loading"].includes(contentPublicationStatus);
   const wbApiPublicationAvailable = Boolean(portal.apiConnected || portal.mode === "api" || portal.syncStatus === "stored-token" || portal.syncStatus === "loaded");
   const contentPublicationSummary = contentPublicationPreview?.summary || null;
   const canPublishWbContent = Boolean(currentUser?.login && (currentUser.login === team.tech || getUserRoleType(currentUser) === "admin"));
+  const { settingsRef, showCrmSettings } = useSellerCabinetSettings(activeSellerTab, setSellerTab);
+  const sourceLabel = portal.apiConnected ? "WB API" : isMpstatsLoaded ? "MPStats" : isApi ? "API ожидает подключения" : canRefreshSource ? "MPStats · ожидает загрузки" : "Источник не задан";
 
   return (
-    <section className="screen active marketplace-theme-wildberries">
-      <header className="topbar">
-        <div className="title">
-          <div className="seller-title-row"><span className="marketplace-label">Wildberries</span>
-            <h1>{displayName}</h1>
-          </div>
-          <p>{scopeLabel} · {portal.syncStatus === "loaded" ? "WB API" : (isMpstatsLoaded ? "MPStats" : (isApi ? "подключение API" : "без API"))} · ответственный {owner?.full_name || "не назначен"}</p>
-        </div>
-        <div className="toolbar">
-          <button className="btn ghost" type="button" onClick={onBack}><ArrowLeft size={17} />Клиент</button>
-          <button className="btn" type="button" onClick={() => onOpenModal("api")}><Upload size={17} />{apiConnectButtonText(portal)}</button>
-          <button className="btn primary" type="button" onClick={() => setFilesOpen(true)}><Download size={17} />Выгрузки</button>
-        </div>
-      </header>
-      {filesOpen ? (
+    <section className="screen active marketplace-theme-wildberries seller-cabinet">
+      <SellerCabinetHeader marketplace="Wildberries" name={displayName} scope={scopeLabel} source={sourceLabel} onBack={onBack} activeTab={activeSellerTab} onTabChange={setSellerTab} />
+      {filesMode ? (
         <CabinetFilesDialog
           portalId={portal.id}
           exportStatus={cabinetExportStatus}
           disabled={portal.isDemo}
           onDownloadSemantic={downloadPortalSemanticCore}
           onDownloadContent={downloadPortalFinalContent}
-          onClose={() => setFilesOpen(false)}
+          onClose={() => setFilesMode("")}
+          publicationOnly={filesMode === "publish"}
           busy={cabinetExportStatus.endsWith("loading") || contentPublicationLoading || ["reading", "previewing", "applying"].includes(semanticImportStatus)}
           revision={semanticImportStatus === "applied" ? semanticImportPreview : null}
           loadAvailability={loadCabinetFileAvailability}
         >
           {(availability) => (
-            <section className="cabinet-files-content">
-              <div className="panel-actions">
-
+            filesMode === "publish" ? (
+              <section className="cabinet-files-content">
                 {canPublishWbContent && availability.status === "loaded" && availability.content ? (
-                  <>
+                  <div className="panel-actions">
                     <button className={loadingButtonClass("btn primary", contentPublicationStatus === "api-loading")} type="button" onClick={() => publishPortalContent("api")} disabled={portal.isDemo || !wbApiPublicationAvailable || contentPublicationLoading} aria-busy={contentPublicationStatus === "api-loading" || undefined} title={wbApiPublicationAvailable ? "Обновить принятый контент карточек через подключенный WB API." : "WB API не подключен: подготовьте таблицу для кабинета WB."}>
                       <Upload size={16} />{contentPublicationStatus === "api-loading" ? "Публикуем в WB" : "Опубликовать в WB по API"}
                     </button>
                     <button className={loadingButtonClass("btn", contentPublicationStatus === "table-loading")} type="button" onClick={() => publishPortalContent("table")} disabled={portal.isDemo || contentPublicationLoading} aria-busy={contentPublicationStatus === "table-loading" || undefined}>
                       <Download size={16} />{contentPublicationStatus === "table-loading" ? "Готовим WB-таблицу" : "Скачать таблицу WB"}
                     </button>
-                  </>
+                  </div>
                 ) : null}
-              </div>
-              <details className="cabinet-files-import"><summary><Upload size={16} />Загрузить согласованное СЯ</summary><SemanticCoreImportPanel
-                status={semanticImportStatus}
-                error={semanticImportError}
-                preview={semanticImportPreview}
-                onPickFile={previewPortalSemanticImport}
-                onApply={applyPortalSemanticImport}
-                disabled={portal.isDemo}
-                title="Выбрать файл СЯ"
-                applyTitle="Применить по кабинету"
-              /></details>
-              {cabinetExportStatus === "semantic-empty" ? <p className="status-note">Сохраненного итогового СЯ по карточкам пока нет.</p> : null}
-              {cabinetExportStatus === "content-empty" ? <p className="status-note">Принятого контента по карточкам пока нет.</p> : null}
-              {contentPublicationStatus === "api-done" ? <p className="status-note">Контент опубликован в WB: {formatNumber(contentPublicationSummary?.publishedCount || 0)} {pluralRu(contentPublicationSummary?.publishedCount || 0, "карточка", "карточки", "карточек")}.</p> : null}
-              {contentPublicationStatus === "table-done" ? <p className="status-note">WB-таблица подготовлена: {formatNumber(contentPublicationSummary?.publishedCount || contentPublicationSummary?.readyCount || 0)} {pluralRu(contentPublicationSummary?.publishedCount || contentPublicationSummary?.readyCount || 0, "строка", "строки", "строк")}.</p> : null}
-              {contentPublicationStatus === "empty" ? <p className="status-note">Нет принятого контента, готового к публикации.</p> : null}
-              {contentPublicationStatus === "error" ? <p className="status-note">Публикация контента не выполнена. Проверьте принятые карточки, права и подключение WB API.</p> : null}
-            </section>
+                {contentPublicationStatus === "api-done" ? <p className="status-note">Контент опубликован в WB: {formatNumber(contentPublicationSummary?.publishedCount || 0)} {pluralRu(contentPublicationSummary?.publishedCount || 0, "карточка", "карточки", "карточек")}.</p> : null}
+                {contentPublicationStatus === "table-done" ? <p className="status-note">WB-таблица подготовлена: {formatNumber(contentPublicationSummary?.publishedCount || contentPublicationSummary?.readyCount || 0)} {pluralRu(contentPublicationSummary?.publishedCount || contentPublicationSummary?.readyCount || 0, "строка", "строки", "строк")}.</p> : null}
+                {contentPublicationStatus === "empty" ? <p className="status-note">Нет принятого контента, готового к публикации.</p> : null}
+                {contentPublicationStatus === "error" ? <p className="status-note">Публикация контента не выполнена. Проверьте принятые карточки, права и подключение WB API.</p> : null}
+              </section>
+            ) : (
+              <section className="cabinet-files-content">
+                <details className="cabinet-files-import"><summary><Upload size={16} />Загрузить согласованное СЯ</summary><SemanticCoreImportPanel
+                  status={semanticImportStatus}
+                  error={semanticImportError}
+                  preview={semanticImportPreview}
+                  onPickFile={previewPortalSemanticImport}
+                  onApply={applyPortalSemanticImport}
+                  disabled={portal.isDemo}
+                  title="Выбрать файл СЯ"
+                  applyTitle="Применить по кабинету"
+                /></details>
+                {cabinetExportStatus === "semantic-empty" ? <p className="status-note">Сохраненного итогового СЯ по карточкам пока нет.</p> : null}
+                {cabinetExportStatus === "content-empty" ? <p className="status-note">Принятого контента по карточкам пока нет.</p> : null}
+              </section>
+            )
           )}
         </CabinetFilesDialog>
       ) : null}
@@ -13580,230 +13529,125 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
       <div className="content">
         <div className="seller-layout">
           <div className="seller-main">
-            <WorkspaceTabs items={sellerWorkspaceTabs} active={activeSellerTab} onChange={setSellerTab} ariaLabel="Разделы WB-кабинета" />
-            <HelpHint enabled={helpEnabled} title="Где что находится">
-              Кабинет хранит общую информацию и список карточек. Задачи показывают пачки работ по СЯ, контенту, ценам и остаткам. Отчеты скачивают XLSX-выгрузки, а Отчетный период фиксирует план отдела по клиенту.
-            </HelpHint>
-
-            {canManage ? (
-              <details className="cabinet-management" open={nameEditing || undefined}>
-                <summary>
-                  <div>
-                    <Settings size={17} />
-                    <strong>Настройки кабинета</strong>
-                    <span>Название, сделка Б24 и контакты</span>
-                  </div>
-                </summary>
-                <div className="cabinet-management-body">
-                  <CrmBindingSettings portal={portal} apiRequest={apiRequest} onUpdated={onPortalUpdated}/>
-                  <div className="management-row">
-                    <div>
-                      <strong>Название кабинета</strong>
-                      <span>Переименовать кабинет без изменения карточек, задач и API.</span>
-                    </div>
-                    {nameEditing ? (
-                      <div className="seller-name-editor">
-                        <input
-                          value={nameDraft}
-                          onChange={(event) => setNameDraft(event.target.value)}
-                          maxLength={120}
-                          autoFocus
-                        />
-                        <button className={loadingButtonClass("btn primary", nameSaving)} type="button" onClick={saveNameDraft} disabled={nameSaving} aria-busy={nameSaving || undefined}>
-                          {nameSaving ? "Сохраняем" : "Сохранить"}
-                        </button>
-                        <button className="btn ghost" type="button" onClick={() => { setNameDraft(displayName); setNameEditing(false); }} disabled={nameSaving}>
-                          Отмена
-                        </button>
-                      </div>
-                    ) : (
-                      <button className="btn" type="button" onClick={() => setNameEditing(true)}><Pencil size={16} />Редактировать</button>
-                    )}
-                  </div>
-                  <details className="management-subpanel">
-                    <summary><Store size={16} />Источник данных</summary>
-                    <div className="management-subpanel-body">
-                      <p>{portal.syncStatus === "loaded"
-                        ? "Список карточек загружен из WB API через backend. Запись в WB включается отдельно."
-                        : (isMpstatsLoaded
-                          ? "Кабинет заведен без WB API, карточки загружены через MPStats. API можно подключить позже."
-                          : (isManual
-                            ? "Кабинет заведен без WB API. Источник можно обновить через MPStats или подключить API."
-                            : "Кабинет подключается для чтения данных."))}</p>
-                      <div className="panel-actions">
-                        <button className={loadingButtonClass("btn", cardsLoading)} type="button" onClick={onRefreshCards} disabled={!canRefreshSource || cardsLoading} aria-busy={cardsLoading || undefined}>
-                          <RefreshCw size={16} />{cardsLoading ? "Загружаем данные" : (portal.apiConnected ? "Загрузить свежие данные" : "Обновить из MPStats")}
-                        </button>
-                        {isManual ? (
-                          <button className={loadingButtonClass("btn primary", importRunning)} type="button" onClick={startFullImport} disabled={!canRefreshSource || cardsLoading || importRunning} aria-busy={importRunning || undefined}>
-                            <Download size={16} />{importRunning ? "Загружаем карточки" : "Загрузить все карточки"}
-                          </button>
-                        ) : null}
-                        <button className="btn ghost" type="button" onClick={onResetWork} disabled={cardsLoading} title="Очистить аудиты, черновики контента, итоговое СЯ и переоптимизацию. Пачки задач и история действий останутся.">
-                          <Trash2 size={16} />Очистить черновики/СЯ
-                        </button>
-                        <button className="btn" type="button" onClick={() => onOpenModal("api")}>{apiConnectButtonText(portal)}</button>
-                      </div>
-                      {importJob ? (
-                        <div className={`store-import-progress ${importJob.status || "idle"}`}>
-                          <div className="store-import-progress-head">
-                            <strong>{importJob.status === "done" ? "Загрузка завершена" : importJob.status === "paused" ? "Загрузка остановлена" : importJob.status === "error" ? "Загрузка прервалась" : "Загружаем карточки"}</strong>
-                            <span>{importProgressText}</span>
-                          </div>
-                          <div className={`store-import-bar ${importTotal ? "" : "indeterminate"}`}>
-                            <span style={{ width: importTotal ? `${importPercent}%` : undefined }} />
-                          </div>
-                          <p>{importMessage}</p>
-                        </div>
-                      ) : null}
-                      <div className="source-flow">
-                        {sourceRows.map(([label, value]) => (
-                          <div className="list-row source-flow-row" key={label}><span>{label}</span><strong>{value}</strong></div>
-                        ))}
-                      </div>
-                      {isManual ? <ManualPortalSource portal={portal} /> : null}
-                    </div>
-                  </details>
-                  <details className="management-subpanel">
-                    <summary><Settings size={16} />Контур безопасности</summary>
-                    <div className="security-inline-list">
-                      <div><span>Чтение WB</span><strong>{portal.apiConnected ? "включено" : (isManual ? "без API" : "ожидает ключ")}</strong></div>
-                      <div><span>Запись в WB</span><strong>{portal.wbWriteEnabled ? "включена" : (isManual ? "недоступна без API" : "отдельное включение")}</strong></div>
-                      <div><span>Токен</span><strong>{portal.apiConnected ? "backend + AES-GCM" : "не хранится"}</strong></div>
-                    </div>
-                  </details>
-                </div>
-              </details>
-            ) : null}
-
             {activeSellerTab === "cabinet" ? (
               <>
-            <section className="workspace-strip">
-              <div className="strip-head">
-                <div>
-                  <h2>Обзор кабинета</h2>
-                  <p>Фактическое состояние источника данных и карточек.</p>
-                </div>
-                <Tag tone={portal.apiConnected ? "blue" : "amber"}>{portal.apiConnected ? "API подключен" : (isManual ? "Без API" : "API ожидает")}</Tag>
-              </div>
-              <div className="summary-grid">
-                <Metric label="Карточек в кабинете" value={formatNumber(portal.cardCount)} />
-                <Metric label="К проверке" value={formatNumber(portal.problemCount)} />
-                <Metric label="Активные задачи" value={formatNumber(sellerActiveTaskCount)} />
-                <Metric label="На согласовании" value={formatNumber(sellerSubmittedTaskCount)} />
-              </div>
-            </section>
-
-            <div className="seller-context-grid">
-              <section className="workspace-strip project-strip">
-                <div className="panel-title-row">
-                  <div>
-                    <h2>Состав проекта</h2>
-                    <p>Роли команды по этому кабинету.</p>
-                  </div>
-                  {!teamEditing && canManage ? <button className="btn" type="button" onClick={() => setTeamEditing(true)}>Редактировать</button> : null}
-                </div>
-
-                {!teamEditing ? (
-                  <div className="project-team-list compact">
-                    {Object.entries(projectRoleLabels).map(([roleKey, label]) => {
-                      const user = findUser(team[roleKey]);
-                      return (
-                        <div className="project-team-row" key={roleKey}>
-                          <span>{label}</span>
-                          <strong>{user?.full_name || "Не назначен"}</strong>
-                          <small>{user?.role || "Выберите сотрудника"}</small>
+                <SellerCabinetOverview cardCount={portal.cardCount} onOpenTasks={() => setSellerTab("tasks")} />
+                <SellerCabinetSettings settingsRef={settingsRef} canManage={canManage} owner={owner} team={team} teamEditing={teamEditing} teamDraft={teamDraft}
+                  teamSaving={teamSaving} displayUsers={displayUsers} findUser={findUser} onEditTeam={() => setTeamEditing(true)}
+                  onUpdateTeamDraft={updateTeamDraft} onSaveTeam={saveTeamDraft} onCancelTeam={() => { setTeamDraft(team); setTeamEditing(false); }}>
+                  {canManage ? <>
+                    <CrmBindingSettings key={portal.id} portal={portal} apiRequest={apiRequest} onUpdated={onPortalUpdated}/>
+                    <div className="management-row">
+                      <div>
+                        <strong>Название кабинета</strong>
+                        <span>Переименовать кабинет без изменения карточек, задач и API.</span>
+                      </div>
+                      {nameEditing ? (
+                        <div className="seller-name-editor">
+                          <input
+                            value={nameDraft}
+                            onChange={(event) => setNameDraft(event.target.value)}
+                            maxLength={120}
+                            autoFocus
+                          />
+                          <button className={loadingButtonClass("btn primary", nameSaving)} type="button" onClick={saveNameDraft} disabled={nameSaving} aria-busy={nameSaving || undefined}>
+                            {nameSaving ? "Сохраняем" : "Сохранить"}
+                          </button>
+                          <button className="btn ghost" type="button" onClick={() => { setNameDraft(displayName); setNameEditing(false); }} disabled={nameSaving}>
+                            Отмена
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="team-editor compact">
-                    {Object.entries(projectRoleLabels).map(([roleKey, label]) => {
-                      const users = displayUsers.filter((user) => userCanFillProjectRole(user, roleKey));
-                      return (
-                        <label className="team-editor-row" key={roleKey}>
-                          <span>{label}</span>
-                          <select className="select" value={teamDraft[roleKey] || ""} onChange={(event) => updateTeamDraft(roleKey, event.target.value)} disabled={teamSaving}>
-                            <option value="">Не назначен</option>
-                            {users.map((user) => <option value={user.login} key={user.login}>{user.full_name}</option>)}
-                          </select>
-                        </label>
-                      );
-                    })}
-                    <div className="team-editor-actions">
-                      <button className={loadingButtonClass("btn primary", teamSaving)} type="button" onClick={saveTeamDraft} disabled={teamSaving} aria-busy={teamSaving || undefined}>{teamSaving ? "Сохраняем" : "Сохранить состав"}</button>
-                      <button className="btn ghost" type="button" onClick={() => { setTeamDraft(team); setTeamEditing(false); }} disabled={teamSaving}>Отмена</button>
+                      ) : (
+                        <button className="btn" type="button" onClick={() => setNameEditing(true)}><Pencil size={16} />Редактировать</button>
+                      )}
                     </div>
+                    <details className="management-subpanel" data-cabinet-setting="source">
+                      <summary><Store size={16} />Источник данных</summary>
+                      <div className="management-subpanel-body">
+                        <p>{portal.syncStatus === "loaded"
+                          ? "Список карточек загружен из WB API через backend. Запись в WB включается отдельно."
+                          : (isMpstatsLoaded
+                            ? "Кабинет заведен без WB API, карточки загружены через MPStats. API можно подключить позже."
+                            : (isManual
+                              ? "Кабинет заведен без WB API. Источник можно обновить через MPStats или подключить API."
+                              : "Кабинет подключается для чтения данных."))}</p>
+                        <div className="panel-actions">
+                          <button className="btn ghost" type="button" onClick={onResetWork} disabled={cardsLoading} title="Очистить аудиты, черновики контента, итоговое СЯ и переоптимизацию. Пачки задач и история действий останутся.">
+                            <Trash2 size={16} />Очистить черновики/СЯ
+                          </button>
+                          <button className="btn" type="button" onClick={() => onOpenModal("api")}>{apiConnectButtonText(portal)}</button>
+                        </div>
+                        <div className="source-flow">
+                          {sourceRows.map(([label, value]) => (
+                            <div className="list-row source-flow-row" key={label}><span>{label}</span><strong>{value}</strong></div>
+                          ))}
+                        </div>
+                        {isManual ? <ManualPortalSource portal={portal} onSave={onUpdateSource} /> : null}
+                      </div>
+                    </details>
+                    <details className="management-subpanel">
+                      <summary><Settings size={16} />Контур безопасности</summary>
+                      <div className="security-inline-list">
+                        <div><span>Чтение WB</span><strong>{portal.apiConnected ? "включено" : (isManual ? "без API" : "ожидает ключ")}</strong></div>
+                        <div><span>Запись в WB</span><strong>{portal.wbWriteEnabled ? "включена" : (isManual ? "недоступна без API" : "отдельное включение")}</strong></div>
+                        <div><span>Токен</span><strong>{portal.apiConnected ? "backend + AES-GCM" : "не хранится"}</strong></div>
+                      </div>
+                    </details>
+                  </> : null}
+                </SellerCabinetSettings>
+
+                <section className="workspace-strip">
+                  <div className="strip-head">
+                    <div>
+                      <h2>Карточки</h2>
+                      <p>Фильтрация реальных карточек, причины проверки и ограниченный рабочий набор специалиста.</p>
+                    </div>
+                    {canManage && canRefreshSource && !portal.isDemo ? <div className="panel-actions">
+                      <button className={loadingButtonClass("btn", cardsLoading)} type="button" onClick={onRefreshCards} disabled={cardsLoading || importRunning} aria-busy={cardsLoading || undefined}>
+                        <RefreshCw size={16} />{cardsLoading ? "Загружаем карточки" : "Обновить карточки"}
+                      </button>
+                      {isManual ? <button className={loadingButtonClass("btn", importRunning)} type="button" onClick={startFullImport} disabled={cardsLoading || importRunning} aria-busy={importRunning || undefined}>
+                        <Download size={16} />{importRunning ? "Загружаем все карточки" : "Загрузить все карточки"}
+                      </button> : null}
+                    </div> : null}
                   </div>
-                )}
-              </section>
-
-            </div>
-
-            <SellerCommandCenter
-              marketplace="WB"
-              cardsCount={portal.cardCount}
-              issueCount={portal.problemCount}
-              activeTaskCount={sellerActiveTaskCount}
-              submittedCount={sellerSubmittedTaskCount}
-              sourceStatus={portal.apiConnected ? "WB API" : (isMpstatsLoaded ? "MPStats" : "без API")}
-              onOpenTasks={() => setSellerTab("tasks")}
-              onOpenReports={() => setSellerTab("reports")}
-              onOpenWorkPeriods={() => setSellerTab("work-periods")}
-            />
-
-            <section className="workspace-strip">
-              <div className="strip-head">
-                <div>
-                  <h2>Карточки</h2>
-                  <p>Фильтрация реальных карточек, причины проверки и ограниченный рабочий набор специалиста.</p>
-                </div>
-                <Tag tone={portal.scope === "selected" ? "blue" : "amber"}>{portal.scope === "selected" ? "выборочно" : "полный магазин"}</Tag>
-              </div>
-	              <HelpHint enabled={helpEnabled} title="Как открыть аудит карточки">
-	                Найдите карточку по артикулу или WB ID и нажмите Открыть. Внутри карточки перейдите на вкладку Рыночный аудит или Товарный аудит в зависимости от задачи.
-	              </HelpHint>
-	              <CardsTable
-	                cards={cards}
-	                portal={portal}
-	                workflow={approvalWorkflow}
-	                workPeriods={workPeriods}
-	                workPeriodsStatus={workPeriodsStatus}
-	                onOpenCard={(card) => onOpenCard(card, { sellerTab: "cabinet", backLabel: "Карточки" })}
-	                onWorkflowChange={replaceApprovalWorkflow}
-	                onWorkPeriodChange={replaceSellerWorkPeriod}
-	                onNotice={onNotice}
-	                onAutomaticTasksCreated={(tasks) => { setAutomaticTasks(tasks); setSellerTab("tasks"); }}
-	              />
-            </section>
-            <details className="cabinet-route">
-              <summary><span>Маршрут работы</span><ChevronRight size={17} /></summary>
-              <section className="workspace-strip">
-              <div className="strip-head">
-                <div>
-
-                  <p>{workRoute.copy}</p>
-                </div>
-                <Tag tone={workRoute.done ? "blue" : "amber"}>{workRoute.done ? `Факт: ${workRoute.done} из 5` : "Ожидает данные"}</Tag>
-              </div>
-              <HelpHint enabled={helpEnabled} title="Маршрут работы по кабинету">
-                Идите слева направо: загрузили данные, открыли карточки, запустили рыночный аудит, проверили товарный аудит и изменения, отправили готовые правки на согласование.
-              </HelpHint>
-              <div className="pipeline">
-                {workRoute.rows.map((step) => (
-                  <div className={`step ${step.className}`} key={step.title}>
-                    <strong>{step.title}</strong>
-                    <span>{step.status}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-            </details>
+                  {importJob ? (
+                    <div className={`store-import-progress ${importJob.status || "idle"}`}>
+                      <div className="store-import-progress-head">
+                        <strong>{importJob.status === "done" ? "Загрузка завершена" : importJob.status === "paused" ? "Загрузка остановлена" : importJob.status === "error" ? "Загрузка прервалась" : "Загружаем карточки"}</strong>
+                        <span>{importProgressText}</span>
+                      </div>
+                      <div className={`store-import-bar ${importTotal ? "" : "indeterminate"}`}>
+                        <span style={{ width: importTotal ? `${importPercent}%` : undefined }} />
+                      </div>
+                      <p>{importMessage}</p>
+                    </div>
+                  ) : null}
+                  <HelpHint enabled={helpEnabled} title="Как открыть аудит карточки">
+                    Найдите карточку по артикулу или WB ID и нажмите Открыть. Внутри карточки перейдите на вкладку Рыночный аудит или Товарный аудит в зависимости от задачи.
+                  </HelpHint>
+                  <CardsTable
+                    cards={cards}
+                    portal={portal}
+                    emptyAction={!canRefreshSource && canManage ? () => openSellerSettings(settingsRef.current, "source") : null}
+                    workflow={approvalWorkflow}
+                    workPeriods={workPeriods}
+                    workPeriodsStatus={workPeriodsStatus}
+                    onOpenCard={(card) => onOpenCard(card, { sellerTab: "cabinet", backLabel: "Карточки" })}
+                    onWorkflowChange={replaceApprovalWorkflow}
+                    onWorkPeriodChange={replaceSellerWorkPeriod}
+                    onNotice={onNotice}
+                    onAutomaticTasksCreated={(tasks) => { setAutomaticTasks(tasks); setSellerTab("tasks"); }}
+                  />
+                </section>
               </>
             ) : null}
             {activeSellerTab === "tasks" ? (
               <>
+              <div className="seller-result-actions">
+                <button className="btn" type="button" onClick={() => setFilesMode("export")}><Download size={17} />Выгрузки кабинета</button>
+                {canPublishWbContent && !portal.isDemo ? <button className="btn" type="button" onClick={() => setFilesMode("publish")}><Upload size={17} />Публикация в WB</button> : null}
+              </div>
               {!portal.isDemo ? <ContentWorkflow portal={portal} cards={cards} onOpenCard={onOpenCard} apiRequest={apiRequest} onNotice={onNotice} mode="tasks" /> : null}
               {!portal.isDemo ? <SemanticJobsList portalId={portal.id} onOpen={(key) => {
                 const card = cards.find((item) => cardDraftKey(item) === key);
@@ -13832,7 +13676,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
 	              />
               </>
             ) : null}
-            {activeSellerTab === "mail" ? <ClientMail key={portal.id} portal={portal} apiRequest={apiRequest} /> : null}
+            {activeSellerTab === "mail" ? <ClientMail key={portal.id} portal={portal} apiRequest={apiRequest} onOpenCrmSettings={showCrmSettings} /> : null}
             {activeSellerTab === "reports" ? (
               <ReportsPanel portal={portal} cards={cards} onNotice={onNotice} helpEnabled={helpEnabled} />
             ) : null}
@@ -14941,7 +14785,7 @@ function defaultWorkPackageForm() {
   return { workTypes: ["content"], title: "", comment: "", workPeriodLink: "", workPeriodLinks: [] };
 }
 
-function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated, onNotice }) {
+function CardsTable({ cards, portal, emptyAction, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated, onNotice }) {
   const storageKey = `opticards-workset:${portal?.id || "portal"}`;
   const [query, setQuery] = useState("");
   const [bulkFilterText, setBulkFilterText] = useState("");
@@ -15016,16 +14860,10 @@ function CardsTable({ cards, portal, workflow = defaultApprovalWorkflow(), workP
   }, [storageKey, selectedKeys, worksetLoaded, portal?.id, portal?.isDemo, cardKeySignature]);
 
   if (!cards.length) {
-    const isManualPortal = portal.mode === "manual";
-    const hasManualSource = Boolean(portal.storeUrl || portal.manualSource);
     return (
-      <div className="empty-state">
-        <strong>{portal.apiConnected ? "Карточки еще не загружены" : (isManualPortal ? "Кабинет заведен без API" : "Нет источника карточек")}</strong>
-        <span>{portal.apiConnected
-          ? "Обновите данные WB, чтобы увидеть список."
-          : (isManualPortal
-            ? (hasManualSource ? "Ссылка или исходные данные сохранены. Нажмите «Обновить из MPStats», чтобы повторить загрузку карточек." : "Можно сохранить ссылку на магазин, список nmID или позже подключить API.")
-            : "Подключите API или добавьте ручной импорт.")}</span>
+      <div className="empty-state compact">
+        <strong>Карточки ещё не загружены</strong>
+        {emptyAction ? <button className="btn" type="button" onClick={emptyAction}>Настроить источник</button> : null}
       </div>
     );
   }
@@ -23057,10 +22895,34 @@ function sourceFlowRows(portal, mpstatsIntegration = null) {
   ];
 }
 
-function ManualPortalSource({ portal }) {
+function ManualPortalSource({ portal, onSave }) {
   const storeUrl = String(portal.storeUrl || "").trim();
   const manualSource = String(portal.manualSource || "").trim();
   const safeUrl = safeHttpsUrl(storeUrl);
+  const [draft, setDraft] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  async function save(event) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (await onSave(draft) !== false) setDraft(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (draft) return (
+    <form className="manual-source-box" onSubmit={save}>
+      <label className="field-label">Ссылка на магазин или продавца<input value={draft.storeUrl} onChange={(event) => setDraft({ ...draft, storeUrl: event.target.value })} maxLength={500} disabled={saving} /></label>
+      <label className="field-label">Список nmID или заметка<textarea value={draft.manualSource} onChange={(event) => setDraft({ ...draft, manualSource: event.target.value })} maxLength={1200} disabled={saving} /></label>
+      <div className="manual-source-actions">
+        <button className={loadingButtonClass("btn primary", saving)} type="submit" disabled={saving} aria-busy={saving || undefined}>{saving ? "Сохраняем" : "Сохранить источник"}</button>
+        <button className="btn ghost" type="button" disabled={saving} onClick={() => setDraft(null)}>Отмена</button>
+      </div>
+    </form>
+  );
   return (
     <div className="manual-source-box">
       <div className="manual-source-row">
@@ -23073,65 +22935,11 @@ function ManualPortalSource({ portal }) {
         <span>Исходные данные</span>
         <p>{manualSource || "Пока не описаны"}</p>
       </div>
+      <div className="manual-source-actions">
+        <button className="btn" type="button" onClick={() => setDraft({ storeUrl, manualSource })}><Pencil size={16} />Редактировать источник</button>
+      </div>
     </div>
   );
-}
-
-function workRouteRows(portal) {
-  const hasCards = Number(portal.cardCount || 0) > 0 || Boolean(portal.realCards?.length);
-  const draftCount = Number(portal.draftSummary?.draftCount || 0);
-  const auditCount = Number(portal.draftSummary?.auditCount || 0);
-  const approvalPendingCount = Number(portal.draftSummary?.approvalPendingCount || 0);
-  const approvalReturnedCount = Number(portal.draftSummary?.approvalReturnedCount || 0);
-  const approvalApprovedCount = Number(portal.draftSummary?.approvalApprovedCount || 0);
-  const hasAudit = auditCount > 0;
-  const hasDrafts = draftCount > 0;
-  const hasApproval = approvalPendingCount > 0 || approvalReturnedCount > 0 || approvalApprovedCount > 0;
-  const rows = [
-    { title: "Загрузка", status: hasCards ? "данные получены" : "ожидает загрузку", className: hasCards ? "active" : "paused" },
-    {
-      title: "Рыночный аудит",
-      status: hasAudit
-        ? `${auditCount} ${pluralRu(auditCount, "аудит", "аудита", "аудитов")}`
-        : (hasCards ? "по карточкам не запускался" : "ожидает карточки"),
-      className: hasAudit ? "active" : "paused",
-    },
-    {
-      title: "Правки",
-      status: hasDrafts
-        ? `${draftCount} ${pluralRu(draftCount, "черновик", "черновика", "черновиков")}`
-        : "0 черновиков",
-      className: hasDrafts ? "active" : "off",
-    },
-    {
-      title: "Согласование",
-      status: approvalPendingCount
-        ? `${approvalPendingCount} ${pluralRu(approvalPendingCount, "задача", "задачи", "задач")}`
-        : approvalReturnedCount
-          ? `${approvalReturnedCount} на доработке`
-          : approvalApprovedCount
-            ? `${approvalApprovedCount} принято`
-            : "нет задач",
-      className: hasApproval ? "active" : "off",
-    },
-    {
-      title: "Товарный аудит",
-      status: hasCards ? "мониторинг раз в 7 дней" : "после загрузки карточек",
-      className: hasCards ? "active" : "paused",
-    },
-  ];
-  const done = rows.filter((step) => step.className === "active").length;
-  return {
-    rows,
-    done,
-    copy: hasApproval
-      ? `Данные WB загружены. В согласовании: ${approvalPendingCount}, на доработке: ${approvalReturnedCount}, принято: ${approvalApprovedCount}.`
-      : hasDrafts
-        ? `Данные WB загружены. Найдено ${draftCount} ${pluralRu(draftCount, "черновик правок", "черновика правок", "черновиков правок")}${hasAudit ? ` и ${auditCount} ${pluralRu(auditCount, "аудит", "аудита", "аудитов")}` : ""}.`
-      : hasCards
-        ? "Данные WB загружены. Рыночный аудит, черновики и товарный аудит появятся здесь после начала работы."
-        : "Сначала нужен источник данных: WB API или ручной импорт. Остальные этапы пока не активны.",
-  };
 }
 
 function Metric({ label, value, hint = "" }) {

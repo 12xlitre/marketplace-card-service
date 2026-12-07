@@ -614,6 +614,118 @@ class ContentWorkflowTest(unittest.TestCase):
                                                   'content':{'description':expected}},user)
                 self.assertEqual(server.workflow_list(portal,user,task)['batch']['cards'][0]['state'],'reviewed')
 
+    def test_ozon_description_rewrite_uses_editor_text_and_frozen_facts_without_saving(self):
+        portal = self.ozon
+        user = self.users['tech']
+        _,parent,_ = self.reviewed_semantic(portal,review=False)
+        task = server.workflow_content_task(portal,{
+            'parentId':parent['id'],'requestId':'description-editor','fields':['description'],
+        },user)['batchId']
+        server.workflow_start_batch(portal,{'batchId':task,'useSavedSemantic':True},user)
+        saved = 'Спрей защищает одежду при хранении.'
+        with server.connect_db() as db:
+            db.execute("UPDATE workflow_batches SET status='review' WHERE id=?",(task,))
+            db.execute("UPDATE workflow_cards SET state='generated',result_json=? WHERE batch_id=?",
+                       (json.dumps({'description':saved}),task))
+            db.execute('UPDATE ozon_semantic_drafts SET payload_json=? WHERE portal_id=?',
+                       (json.dumps({'final':[{'query':'новый несогласованный запрос'}]}),portal))
+        server.workflow_schedule_task(portal,{'batchId':task,'day':'2026-11-09','minutes':30},user)
+        comparison = server.workflow_content_comparison(portal,task,'1001',user,include_work=True)
+        payload = {'batchId':task,'cardKey':'1001','generation':1,'reviewRevision':comparison['work']['reviewRevision'],
+                   'currentText':saved+' Ручная правка.','instruction':'Уточни, от чего защищает спрей.'}
+        proposed = 'Средство от моли защищает одежду при хранении.'
+
+        def completion(text):
+            body = {'description':{'value':text,'reason':'Уточнено назначение.'},'title':{'value':'Подмена'}}
+            return {'choices':[{'message':{'content':json.dumps(body)}}]},'fixture','openai'
+
+        with patch.object(server,'content_reoptimization_completion',
+                          return_value=completion(proposed+'\n\nВес упаковки: 200 г.')) as model:
+            padded = {**payload,'currentText':payload['currentText']+' '*6500,
+                      'instruction':' '*2100+payload['instruction']}
+            result = server.workflow_rewrite_ozon_description(portal,padded,user)
+            with self.assertRaises(PermissionError):
+                server.workflow_rewrite_ozon_description(portal,payload,self.users['lead'])
+            with self.assertRaisesRegex(ValueError,'workflow_version_conflict'):
+                server.workflow_rewrite_ozon_description(portal,{**payload,'generation':2},user)
+            model.assert_called_once()
+            request = model.call_args.args[0]
+            self.assertIn(server.OZON_CONTENT_TASK_DESCRIPTION_STYLE,request[0]['content'])
+            evidence = json.loads(request[1]['content'])
+            self.assertEqual(evidence['approvedKeywords'],[SELECTED['query']])
+            self.assertEqual(evidence['draftToEdit'],payload['currentText'])
+            self.assertEqual(evidence['editorInstruction'],payload['instruction'])
+            self.assertEqual(evidence['cardFacts']['description'],CARD['description'])
+        self.assertEqual(result,{'description':proposed,'explanation':'Уточнено назначение.'})
+        self.assertEqual(server.workflow_content_comparison(portal,task,'1001',user,include_work=True),comparison)
+        with server.connect_db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ozon_card_drafts WHERE portal_id=?',(portal,)).fetchone()[0],0)
+        for reply,code in ((completion(payload['currentText']),'workflow_description_unchanged'),
+                           (completion('Вес упаковки: 200 г.'),'workflow_description_rejected'),
+                           (completion('Ключевые слова: средство от моли.'),'workflow_description_rejected')):
+            with patch.object(server,'content_reoptimization_completion',return_value=reply):
+                with self.assertRaisesRegex(ValueError,code):
+                    server.workflow_rewrite_ozon_description(portal,payload,user)
+        with patch.object(server,'content_reoptimization_completion',side_effect=TimeoutError()):
+            with self.assertRaisesRegex(ValueError,'workflow_model_unavailable'):
+                server.workflow_rewrite_ozon_description(portal,payload,user)
+
+        def concurrent_review(messages):
+            server.workflow_review_card(portal,{**payload,'content':{'description':'Другая ручная редактура.'}},user)
+            return completion(proposed)
+
+        with patch.object(server,'content_reoptimization_completion',side_effect=concurrent_review):
+            with self.assertRaisesRegex(ValueError,'workflow_content_review_conflict'):
+                server.workflow_rewrite_ozon_description(portal,payload,user)
+
+    def test_ozon_description_failure_can_retry_one_card_and_save_manual_review(self):
+        portal = self.ozon
+        user = self.users['tech']
+        keys = ['1001','1002','1003']
+        cards = [{**CARD,'cardKey':key,'nmID':key,'sku':key} for key in keys]
+        semantics = {'final':[SELECTED],'finalSelection':{'current':[],'selected':[SELECTED],'removal':[]}}
+        with server.connect_db() as db:
+            db.execute('UPDATE portals SET cards_snapshot_json=? WHERE id=?',(json.dumps(cards),portal))
+            db.executemany('INSERT INTO ozon_semantic_drafts(portal_id,card_key,payload_json) VALUES(?,?,?)',
+                           [(portal,key,json.dumps({'cardKey':key,**semantics})) for key in keys])
+        self.plan(portal,cardKeys=keys,tasks=['semantic_core_collection','optimized_description'])
+        task = self.batch('content',portal)['id']
+        server.workflow_schedule_task(portal,{'batchId':task,'day':'2026-11-09','minutes':30},user)
+        server.workflow_start_batch(portal,{'batchId':task,'useSavedSemantic':True},user)
+        ready = {'draftContent':{'description':'Готовое описание.'}}
+        rejected = server.ContentTaskDescriptionError(20,[2250,2500],[{'cleanChars':0}])
+        with patch.object(server,'build_ozon_content_task_result',side_effect=[TimeoutError(),rejected,ready]):
+            for _ in range(4):
+                server.workflow_process_batch(task)
+        detail = server.workflow_list(portal,user,task)['batch']
+        self.assertEqual(detail['status'],'partial')
+        self.assertEqual([card['error'] for card in detail['cards']],
+                         ['workflow_model_unavailable','workflow_description_rejected',''])
+        response = server.workflow_content_comparison(portal,task,'1002',user,include_work=True)
+        self.assertEqual(response['original']['description'],CARD['description'])
+        self.assertIsNone(response['work']['card']['result'])
+        retry = {'batchId':task,'cardKey':'1001','generation':detail['generation']}
+        self.assertEqual(server.workflow_retry_failed_ozon_description(portal,retry,user),{'started':True,'queued':1})
+        with self.assertRaisesRegex(ValueError,'workflow_card_not_ready'):
+            server.workflow_retry_failed_ozon_description(portal,retry,user)
+        during_retry = server.workflow_list(portal,user,task)['batch']
+        self.assertEqual([card['state'] for card in during_retry['cards']],['queued','failed','generated'])
+        manual = {**retry,'cardKey':'1002','content':{'description':'Описание, проверенное специалистом.'}}
+        with self.assertRaisesRegex(ValueError,'workflow_content_review_conflict'):
+            server.workflow_review_card(portal,manual,user)
+        manual['reviewRevision'] = response['work']['reviewRevision']
+        self.assertEqual(server.workflow_review_card(portal,manual,user)['nextCardKey'],'1003')
+        with patch.object(server,'build_ozon_content_task_result',return_value=ready) as generate:
+            server.workflow_process_batch(task)
+            server.workflow_process_batch(task)
+            generate.assert_called_once()
+        final = server.workflow_list(portal,user,task)['batch']
+        self.assertEqual((final['status'],final['generation']),('review',detail['generation']))
+        self.assertEqual([card['state'] for card in final['cards']],['generated','reviewed','generated'])
+        self.assertEqual(final['cards'][1]['result'],manual['content'])
+        self.assertEqual(final['cards'][2],detail['cards'][2])
+        self.assertEqual(final['cards'][1]['error'],'')
+
     def test_selective_description_retry_versions_only_matching_outputs(self):
         portal = self.ozon
         actor = self.users['tech']

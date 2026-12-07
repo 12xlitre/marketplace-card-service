@@ -10,6 +10,13 @@ function DiffValue({parts, removed = false}) {
   </p>;
 }
 
+export function WorkflowTextDiff({diff, beforeLabel, afterLabel}) {
+  return <div className="cw-comparison-columns">
+    <div><strong>{beforeLabel}</strong><DiffValue parts={diff.before} removed /></div>
+    <div><strong>{afterLabel}</strong><DiffValue parts={diff.after} /></div>
+  </div>;
+}
+
 function TextComparison({field, original, draft, reason, edited, facts, expanded}) {
   const diff = contentTextDiff(original, draft);
   const measurements = field === 'title' ? titleMeasurementChanges(original, draft) : null;
@@ -20,10 +27,7 @@ function TextComparison({field, original, draft, reason, edited, facts, expanded
   return <details className="cw-comparison" open={expanded || field === 'title' || undefined}>
     <summary>{diff.changed ? 'Что изменилось' : 'Текст совпадает с исходным'}</summary>
     {diff.changed ? <>
-      <div className="cw-comparison-columns">
-        <div><strong>Было</strong><DiffValue parts={diff.before} removed /></div>
-        <div><strong>Стало</strong><DiffValue parts={diff.after} /></div>
-      </div>
+      <WorkflowTextDiff diff={diff} beforeLabel="Было" afterLabel="Стало" />
       {showMeasurements ? <div className="cw-comparison-facts">
         {measurements.removed.length ? <p>Убрано <b>{measurements.removed.join(', ')}</b>.</p> : null}
         {measurements.added.length ? <p>Добавлено <b>{measurements.added.join(', ')}</b>.</p> : null}
@@ -37,7 +41,7 @@ function TextComparison({field, original, draft, reason, edited, facts, expanded
   </details>;
 }
 
-export default function WorkflowContentFields({editor,base,apiRequest,onChange,loadedComparison,sectionStatus={},readOnly=false}) {
+export default function WorkflowContentFields({editor,base,apiRequest,onChange,loadedComparison,sectionStatus={},readOnly=false,descriptionActions}) {
   const {batch, card, content} = editor;
   const [comparison,setComparison]=useState(null);
   const [loadError,setLoadError]=useState(false);
@@ -65,7 +69,8 @@ export default function WorkflowContentFields({editor,base,apiRequest,onChange,l
           onChange={e=>onChange({...content,[field]:e.target.value})}/></label>
         {sectionStatus[field]?<p className="cw-field-status">{sectionStatus[field]}</p>:null}
         {info?<TextComparison field={field} original={cardDescriptionText(original[field])}
-          draft={cardDescriptionText(draft)} reason={reasons[field]} edited={draft!==card.result[field]} facts={info.facts||[]} expanded={Boolean(loadedComparison)}/>:null}
+          draft={cardDescriptionText(draft)} reason={reasons[field]} edited={Boolean(card.result)&&draft!==card.result[field]} facts={info.facts||[]} expanded={Boolean(loadedComparison)}/>:null}
+        {field==='description'?descriptionActions:null}
       </div>;
     })}
     {loadedComparison&&batch.fields.includes('characteristics')?<div className="cw-review-field">

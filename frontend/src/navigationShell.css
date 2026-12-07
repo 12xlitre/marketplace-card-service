@@ -1,0 +1,150 @@
+.opticards-mark {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 34px;
+  aspect-ratio: 1;
+  border-radius: 26%;
+  background: #4941bd;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%);
+  pointer-events: none;
+}
+
+.opticards-mark::before,
+.opticards-mark::after {
+  content: "";
+  position: absolute;
+  border: 1.5px solid;
+  border-radius: 16%;
+}
+
+.opticards-mark::before {
+  inset: 18% 39% 29% 19%;
+  color: #9de9ee;
+  transform: rotate(-10deg);
+}
+
+.opticards-mark::after {
+  inset: 30% 17% 15% 30%;
+  color: #fff;
+  background: #4941bd;
+  transform: rotate(7deg);
+}
+
+.opticards-mark-focus {
+  position: absolute;
+  z-index: 1;
+  inset: 46% 30% 31% 47%;
+  display: grid;
+  place-items: center;
+  border: 1px solid #9de9ee;
+  border-radius: 50%;
+}
+
+.opticards-mark-focus::after {
+  content: "";
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: #9de9ee;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.app-shell.navigation-collapsed {
+  grid-template-columns: 48px minmax(0, 1fr);
+}
+
+.rail {
+  position: sticky;
+  z-index: 21;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100dvh;
+  min-width: 0;
+  padding: 14px;
+  background: #262235;
+  color: #f8fbf8;
+}
+
+.rail-brand,
+.rail-wordmark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rail-brand { justify-content: space-between; }
+.rail-wordmark strong { font-size: 15px; letter-spacing: .01em; }
+
+.rail-toggle {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 40px;
+  min-height: 40px;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 8px;
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+
+.rail-toggle:hover { background: rgb(255 255 255 / 16%); }
+.rail :focus-visible { outline-color: #9de9ee; }
+
+.rail-menu {
+  flex: 1;
+  display: grid;
+  grid-template-rows: 1fr repeat(3, auto);
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  padding: 2px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.rail-menu[hidden] { display: none; }
+.rail .nav button { width: 100%; text-align: left; }
+.rail .nav button svg { flex: 0 0 auto; }
+
+@media (width > 860px) {
+  .navigation-collapsed .rail { padding: 12px 4px; }
+  .navigation-collapsed .rail-wordmark { display: none; }
+}
+
+@media (max-width: 860px) {
+  .app-shell,
+  .app-shell.navigation-collapsed {
+    --mobile-rail-height: calc(54px + env(safe-area-inset-top, 0px));
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rail {
+    height: auto;
+    min-height: var(--mobile-rail-height);
+    padding: calc(6px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+  }
+
+  .app-shell .detail-tabs { top: var(--mobile-rail-height); }
+  .rail .opticards-mark { width: 32px; }
+  .rail-toggle { min-height: 42px; width: 42px; }
+  .rail-menu {
+    position: absolute;
+    inset: 100% 0 auto;
+    grid-template-rows: auto;
+    max-height: calc(100dvh - var(--mobile-rail-height));
+    padding: 10px max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    border-top: 1px solid rgb(255 255 255 / 14%);
+    background: #262235;
+    box-shadow: 0 12px 24px rgb(25 19 39 / 25%);
+  }
+}

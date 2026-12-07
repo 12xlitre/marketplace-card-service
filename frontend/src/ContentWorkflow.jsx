@@ -4,6 +4,7 @@ import {MailComposer} from './ClientMail';
 import {DayDialog} from './WorkCalendar';
 import {cardSelectionIssues, cardSelectionSummary, matchWorkflowCards, workflowCardKey, workflowCardIdentifiers} from './workflowCardSelection';
 import {visibleWorkflowBatches} from './workflowTaskVisibility';
+import {canRetryWorkflowDescription,workflowGenerationErrors} from './workflowGenerationErrors';
 import {nextWorkflowContentCard, workflowCalendarLabel, workflowCalendarTaskHref, workflowCardRun, workflowContentTaskTitle, workflowDeliveryText, workflowSemanticProgress, workflowTaskTitle} from './workflowPresentation';
 import WorkflowContentFields from './WorkflowContentFields';
 
@@ -12,7 +13,7 @@ const labels={planned:'Не начата',collecting:'Подбор СЯ в фо�
   awaiting_semantic:'Ожидает согласованного СЯ',generating:'Переоптимизация',account_review:'Передано аккаунту',
   client_review:'На согласовании клиента',approved:'Выполнено',changes_requested:'На доработке',cancelled:'Отменено',
   archived:'Архив плана',sending:'Отправляется',pending:'В очереди',sent:'Отправлено',blocked:'Ожидает настройки',uncertain:'Требует проверки доставки',superseded:'В истории',in_progress:'В работе',queued:'В очереди',empty:'MPStats не нашёл запросов',ready:'Подбор готов',generated:'Проверить контент',reviewed:'Проверено',running:'Готовим',failed:'Ошибка'};
-const messages={semantic_source_rate_limited:'MPStats ограничил частоту запросов. Продолжите позже.',semantic_source_access_denied:'MPStats не разрешил получить запросы. Проверьте доступ.',semantic_source_unavailable:'Не удалось получить данные MPStats для этой карточки.',semantic_model_rate_limited:'Модель ограничила частоту запросов. Продолжите позже; проверенные части сохранены.',semantic_model_access_denied:'Нет доступа к подключённой модели. Проверьте подключение.',semantic_model_unavailable:'Модель временно недоступна. Проверенные части сохранены.',crm_deal_required:'Привяжите сделку в кабинете → Почта.',crm_scope_required:'Добавьте вебхуку Б24 право CRM.',workflow_rate_limited:'Слишком много действий. Подождите минуту и повторите.',forbidden:'Нет прав на это действие.',workflow_contacts_required:'Заполните контактное лицо, email и телефон клиента.',
+const messages={...workflowGenerationErrors,semantic_source_rate_limited:'MPStats ограничил частоту запросов. Продолжите позже.',semantic_source_access_denied:'MPStats не разрешил получить запросы. Проверьте доступ.',semantic_source_unavailable:'Не удалось получить данные MPStats для этой карточки.',semantic_model_rate_limited:'Модель ограничила частоту запросов. Продолжите позже; проверенные части сохранены.',semantic_model_access_denied:'Нет доступа к подключённой модели. Проверьте подключение.',semantic_model_unavailable:'Модель временно недоступна. Проверенные части сохранены.',crm_deal_required:'Привяжите сделку Б24 в настройках кабинета.',crm_scope_required:'Добавьте вебхуку Б24 право CRM.',workflow_rate_limited:'Слишком много действий. Подождите минуту и повторите.',forbidden:'Нет прав на это действие.',workflow_contacts_required:'Заполните контактное лицо, email и телефон клиента.',
   semantic_model_timeout:'Модель несколько раз не успела ответить. Проверенные запросы сохранены; продолжите позже.',
   semantic_model_refused:'Подключённая модель отказалась проверять запросы. Сохранённый источник MPStats доступен в карточке.',
   semantic_model_request_rejected:'Сервис модели отклонил запрос. Проверенные части сохранены.',
@@ -22,7 +23,6 @@ const messages={semantic_source_rate_limited:'MPStats ограничил час�
   workflow_version_conflict:'Версия изменилась. Обновите задачу и проверьте актуальный файл.',
   workflow_plan_approval_required:'Сначала подтвердите план клиентом.',workflow_semantic_required:'Нужно СЯ этого набора.',
   workflow_internal_semantic_incomplete:'В итоговом СЯ одной из карточек нет запросов для контента.',
-  llm_key_missing:'Для переоптимизации подключите OpenAI.',
   semantic_relevance_incomplete:'Модель вернула решения не для всех запросов. Проверенные части сохранены.',semantic_relevance_invalid_response:'Модель вернула некорректный ответ. Проверенные части сохранены.',semantic_final_missing:'Сначала сохраните итоговое СЯ в карточке.',workflow_final_snapshot_required:'Откройте карточку и заново сохраните итоговое СЯ.',
   workflow_card_not_ready:'Карточка ещё не готова к проверке.',workflow_review_all_cards:'Проверьте и подтвердите все карточки набора.',
   workflow_day_overloaded:'На этот день не хватает рабочего времени.',workflow_duration_required:'Выделите от 1 до 480 минут на один день. Большую работу разделите по дням.',
@@ -30,8 +30,8 @@ const messages={semantic_source_rate_limited:'MPStats ограничил час�
   workflow_mail_not_configured:'Для отправки администратор должен подключить почту. Файл можно скачать и передать клиенту вручную.',
   workflow_file_scope_mismatch:'Состав или защищённые поля файла изменены. Загрузите файл из этой задачи.',
   workflow_decision_required:'В согласовании укажите «Да» или «Нет».',workflow_formulas_forbidden:'Формулы в файле согласования запрещены.',
-  workflow_task_closed:'Задача уже завершена или отменена.',semantic_card_changed:'Данные товара изменились. Создайте подбор по актуальной карточке.',
-  semantic_relevance_not_configured:'Не подключена модель для проверки СЯ.',workflow_generation_failed:'Не удалось подготовить контент. Повторите проблемные карточки.',
+  workflow_task_closed:'Задача уже завершена или отменена.',
+  semantic_relevance_not_configured:'Не подключена модель для проверки СЯ.',
   workflow_bitrix_mapping_required:'Для исполнителя не указан ID Б24.',workflow_bitrix_not_configured:'Подключите Б24 в настройках уведомлений.',
   workflow_delivery_unknown:'Исход доставки неизвестен. Проверьте отправку перед ручным повтором.',workflow_delivery_failed:'Отправка не выполнена. Проверьте настройки.',
   workflow_smtp_password_required:'Для первого подключения нужен пароль приложения.',workflow_invalid_email:'Проверьте адрес электронной почты.',
@@ -155,6 +155,9 @@ function PortalContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportRe
   const semanticProgress=current?.kind==='semantic'?workflowSemanticProgress(current.cards):null;
   const opensContentInCard=portal.marketplace==='Ozon'&&current?.kind==='content';
   const canReviewContent=canWork&&current.kind==='content'&&!['approved','cancelled'].includes(current.status);
+  const canEditFailedDescription=opensContentInCard&&canReviewContent&&current.fields.length===1&&current.fields[0]==='description';
+  const canRetryFailedDescription=canEditFailedDescription&&['partial','review'].includes(current.status)
+    &&!current.cards.some(card=>['queued','running'].includes(card.state));
   const firstContentCard=canReviewContent?nextWorkflowContentCard(current.cards):null;
   const nextContentCard=canReviewContent&&editor?.batch.id===current.id?nextWorkflowContentCard(current.cards,editor.card.cardKey):null;
   const parentSemantic=current?.kind==='content'?byId.get(current.parentId):null;
@@ -211,7 +214,13 @@ function PortalContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportRe
       <ErrorNote error={card.error}/>
     </div>
     <div className="task-batch-actions">
-      <button className="btn mini" onClick={()=>openWorkflowCard(card,runCards)}>Открыть карточку</button>
+      <button className="btn mini" onClick={()=>openWorkflowCard(card,runCards)}>
+        {canEditFailedDescription&&card.state==='failed'?'Редактировать описание':'Открыть карточку'}
+      </button>
+      {canRetryFailedDescription&&card.state==='failed'&&canRetryWorkflowDescription(card.error)?
+        <button className="btn mini" disabled={busy} onClick={()=>safe('retry_failed_description',{
+          batchId:current.id,cardKey:card.cardKey,generation:current.generation,
+        })}>Повторить</button>:null}
       {semanticProgress&&card.hasSemanticFinal?<button className="btn mini"
         disabled={busy||!canWork||!['ready','reviewed'].includes(card.state)||['approved','cancelled'].includes(current.status)}
         onClick={()=>safe('review_card',{batchId:current.id,cardKey:card.cardKey,generation:current.generation})}>Итог карточки проверен</button>:null

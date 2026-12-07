@@ -1,23 +1,99 @@
-import {useCallback, useEffect, useState} from 'react';
-import WorkflowContentFields from './WorkflowContentFields';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import WorkflowContentFields, {WorkflowTextDiff} from './WorkflowContentFields';
+import {cardDescriptionText} from './cardDescription';
+import {contentTextDiff} from './workflowContentReview';
+import {canRetryWorkflowDescription, workflowGenerationErrors} from './workflowGenerationErrors';
 import {ozonWorkflowReviewStatus, workflowCalendarTaskHref} from './workflowPresentation';
+import './OzonWorkflowReview.css';
 
 const sectionLabels = {title:'Заголовок',description:'Описание',characteristics:'Характеристики'};
 const waitingStates = {
   planned:'Работа по этой карточке пока не запускалась.',
   queued:'Черновик для этой карточки в очереди.',
   running:'Черновик для этой карточки готовится.',
-  failed:'Черновик подготовить не удалось.',
 };
 const errorText = {
+  ...workflowGenerationErrors,
   workflow_schedule_required:'Чтобы сохранить проверку, назначьте время задачи в календаре.',
   workflow_version_conflict:'Версия задачи изменилась. Обновите данные карточки.',
   workflow_content_review_conflict:'Это поле уже изменили. Обновите данные карточки, чтобы сверить версии.',
   workflow_task_closed:'Задача закрыта.',
+  workflow_rate_limited:'Слишком много действий. Подождите минуту и повторите.',
+  workflow_card_not_ready:'Данные карточки изменились. Обновите её перед повтором.',
   workflow_ozon_description_too_long:'Описание должно быть не длиннее 6000 символов.',
   workflow_ozon_characteristic_too_long:'Значение характеристики должно быть не длиннее 500 символов.',
   forbidden:'У вас нет прав на сохранение этой задачи.',
 };
+const staleReviewErrors = new Set(['workflow_version_conflict','workflow_content_review_conflict','workflow_card_not_ready']);
+
+function OzonDescriptionRewrite({currentText, apiRequest, context, disabled, onApply, onReload}) {
+  const [instruction,setInstruction]=useState('');
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  const [proposal,setProposal]=useState(null);
+  const request=useRef(null);
+  const diff=useMemo(()=>proposal&&contentTextDiff(currentText,proposal.description),[currentText,proposal]);
+  useEffect(()=>()=>request.current?.abort(),[]);
+
+  async function rewrite(){
+    if(disabled||request.current||!currentText.trim()||!instruction.trim())return;
+    const controller=new AbortController();
+    request.current=controller;
+    setPending(true);
+    setError('');
+    try{
+      const {description,explanation}=await apiRequest('/api/content-workflow',{
+        method:'POST',signal:controller.signal,
+        body:JSON.stringify({action:'rewrite_description',...context,currentText,instruction:instruction.trim()}),
+      });
+      if(controller.signal.aborted)return;
+      if(typeof description!=='string'||!description.trim())throw Error('workflow_generation_response_invalid');
+      setProposal({description,explanation,sourceText:currentText});
+    }catch(failure){
+      if(!controller.signal.aborted){
+        setError(failure.message);
+        if(staleReviewErrors.has(failure.message))setProposal(null);
+      }
+    }finally{
+      if(!controller.signal.aborted){
+        request.current=null;
+        setPending(false);
+      }
+    }
+  }
+
+  return <section className="ozon-description-rewrite" aria-label="Редактура описания">
+    <label className="field-label">Пожелания к редактуре
+      <textarea rows={3} maxLength={2000} value={instruction} disabled={disabled}
+        placeholder="Например, сократить повторы и уточнить, для какого сезона подходит товар"
+        onChange={event=>setInstruction(event.target.value)}/>
+    </label>
+    <div className="task-batch-actions ozon-review-actions">
+      <button className="btn" type="button" disabled={disabled||pending||!currentText.trim()||!instruction.trim()}
+        aria-busy={pending||undefined} onClick={rewrite}>
+        {pending?'Переписываем описание…':'Переписать описание'}
+      </button>
+      {staleReviewErrors.has(error)?<button className="btn" type="button" disabled={disabled||pending} onClick={onReload}>
+        Обновить данные карточки
+      </button>:null}
+    </div>
+    {error?<p className="form-error" role="alert">{errorText[error]||'Не удалось получить новый вариант. Повторите редактуру.'}</p>:null}
+    {proposal?<section className="cw-comparison ozon-description-proposal" aria-label="Новый вариант описания">
+      <strong>Новый вариант описания</strong>
+      {proposal.sourceText!==currentText?<p className="status-note">Вариант подготовлен по тексту до последних правок.</p>:null}
+      <WorkflowTextDiff diff={diff} beforeLabel="Текущий текст" afterLabel="Предложение GPT" />
+      {proposal.explanation?<p className="cw-comparison-reason">{proposal.explanation}</p>:null}
+      <div className="task-batch-actions ozon-review-actions">
+        <button className="btn primary" type="button" disabled={disabled||pending||!diff.changed} onClick={()=>{
+          onApply(proposal.description);
+          setProposal(null);
+          setError('');
+        }}>Использовать вариант</button>
+        <button className="btn" type="button" disabled={pending} onClick={()=>setProposal(null)}>Закрыть вариант</button>
+      </div>
+    </section>:null}
+  </section>;
+}
 
 export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNavigate,onBack,onDraftSaved,onDirtyChange,onSavingChange}) {
   const {items,currentIndex,workflowBatchId}=taskRun;
@@ -28,18 +104,21 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
   const [saving,setSaving]=useState(false);
   const [refresh,setRefresh]=useState(0);
   const [reloading,setReloading]=useState(false);
+  const [retrying,setRetrying]=useState(false);
+  const stopComparison=useRef(null);
   const work=comparison?.work;
   const dirty=content&&JSON.stringify(content)!==JSON.stringify(work?.card.result);
-  const fetchComparison=useCallback(()=>apiRequest('/api/content-workflow/comparison?'+new URLSearchParams({
+  const fetchComparison=useCallback(signal=>apiRequest('/api/content-workflow/comparison?'+new URLSearchParams({
     portal_id:portalId,batch_id:workflowBatchId,card_key:cardKey,work:'1',
-  })),[apiRequest,portalId,workflowBatchId,cardKey]);
+  }),{signal}),[apiRequest,portalId,workflowBatchId,cardKey]);
 
   useEffect(()=>{
-    let stopped=false;
+    const request=new AbortController();
     let timer;
+    function stop(){request.abort();clearTimeout(timer);}
     function load(){
-      fetchComparison().then(value=>{
-        if(stopped)return;
+      fetchComparison(request.signal).then(value=>{
+        if(request.signal.aborted)return;
         setComparison(value);
         setContent(value.work.card.result);
         setReloading(false);
@@ -47,17 +126,18 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
           timer=setTimeout(load,5000);
         }
       }).catch(failure=>{
-        if(!stopped){
+        if(!request.signal.aborted){
           setError(failure.message);
           setReloading(false);
         }
       });
     }
+    stopComparison.current=stop;
     load();
-    return ()=>{stopped=true;clearTimeout(timer);};
+    return ()=>{stop();stopComparison.current=null;};
   },[fetchComparison,refresh]);
   useEffect(()=>{onDirtyChange?.(Boolean(dirty));},[dirty,onDirtyChange]);
-  useEffect(()=>{onSavingChange?.(saving);},[saving,onSavingChange]);
+  useEffect(()=>{onSavingChange?.(saving||retrying);},[saving,retrying,onSavingChange]);
   useEffect(()=>()=>{onDirtyChange?.(false);onSavingChange?.(false);},[onDirtyChange,onSavingChange]);
   useEffect(()=>{
     if(!dirty&&!saving)return;
@@ -66,12 +146,30 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
     return ()=>window.removeEventListener('beforeunload',warn);
   },[dirty,saving]);
 
-  const canLeave=()=>!saving&&(!dirty||window.confirm('Правки этой карточки не сохранены. Продолжить без сохранения?'));
+  const canLeave=()=>!saving&&!retrying&&(!dirty||window.confirm('Правки этой карточки не сохранены. Продолжить без сохранения?'));
   function reload(){
     if(!canLeave())return;
     setError('');
     setReloading(true);
     setRefresh(value=>value+1);
+  }
+
+  async function retryDescription(){
+    if(!canLeave()||reloading)return;
+    setError('');
+    setRetrying(true);
+    try{
+      await apiRequest('/api/content-workflow',{
+        method:'POST',body:JSON.stringify({portalId,action:'retry_failed_description',batchId:workflowBatchId,
+          cardKey,generation:work.batch.generation}),
+      });
+      setReloading(true);
+      setRefresh(value=>value+1);
+    }catch(failure){
+      setError(failure.message);
+    }finally{
+      setRetrying(false);
+    }
   }
 
   async function save(event){
@@ -115,6 +213,12 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
     return [field,(current?'':'В черновике карточки · ')+ozonWorkflowReviewStatus(mark[field])];
   }));
   const nextReady=work?.cards.slice(currentIndex+1).some(card=>card.state==='generated'&&card.hasResult);
+  const failed=work?.card.state==='failed'&&work.batch.status!=='planned';
+  const canStartManual=failed&&work.batch.canReview&&fields.length===1&&fields[0]==='description';
+  const canRetry=canStartManual&&['partial','review'].includes(work.batch.status)&&canRetryWorkflowDescription(work.card.error);
+  const originalDescription=canStartManual?cardDescriptionText(comparison.original?.description):'';
+  const unavailable=failed?(workflowGenerationErrors[work.card.error]||'Черновик подготовить не удалось.'):
+    (waitingStates[work?.batch.status==='planned'?'planned':work?.card.state]||'Черновик для этой карточки пока недоступен.');
   const message=error&&(errorText[error]||'Не удалось выполнить действие. Обновите данные и повторите.');
   return <section className="workspace-strip">
     <div className="strip-head">
@@ -124,15 +228,32 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
       <div className="task-run-copy"><span>Карточка {currentIndex+1} из {items.length}</span><strong>{taskRun.title}</strong></div>
       <div className="task-run-progress" aria-label={`Карточка ${currentIndex+1} из ${items.length}`}><span style={{width:`${Math.round((currentIndex+1)/items.length*100)}%`}}/></div>
       <div className="task-run-actions">
-        <button className="btn" type="button" disabled={saving||currentIndex===0} onClick={()=>{if(canLeave())onNavigate?.(-1);}}>Предыдущая</button>
-        <button className="btn" type="button" disabled={saving||currentIndex===items.length-1} onClick={()=>{if(canLeave())onNavigate?.(1);}}>Следующая</button>
+        <button className="btn" type="button" disabled={saving||retrying||currentIndex===0} onClick={()=>{if(canLeave())onNavigate?.(-1);}}>Предыдущая</button>
+        <button className="btn" type="button" disabled={saving||retrying||currentIndex===items.length-1} onClick={()=>{if(canLeave())onNavigate?.(1);}}>Следующая</button>
       </div>
     </section>
     {!work&&!message?<p className="status-note">Загружаем черновик…</p>:null}
-    {work&&!content?<p className="status-note">{waitingStates[work.batch.status==='planned'?'planned':work.card.state]||'Черновик для этой карточки пока недоступен.'}</p>:null}
+    {work&&!content?<div className="cw-review-field">
+      <p className="status-note" role="status">{unavailable}</p>
+      {canStartManual?<div className="task-batch-actions ozon-review-actions">
+        {canRetry?<button className="btn primary" type="button" disabled={retrying||reloading} onClick={retryDescription}>
+          {retrying?'Ставим в очередь…':'Повторить'}
+        </button>:null}
+        <button className="btn" type="button" disabled={retrying||reloading} onClick={()=>{
+          stopComparison.current?.();
+          setError('');
+          setContent({description:originalDescription});
+        }}>{originalDescription.trim()?'Редактировать исходное описание':'Написать описание'}</button>
+      </div>:null}
+    </div>:null}
     {work&&content?<form onSubmit={save}>
       <WorkflowContentFields editor={{batch:work.batch,card:work.card,content}} loadedComparison={comparison}
-        sectionStatus={statuses} readOnly={!work.batch.canReview||saving||reloading} onChange={setContent}/>
+        sectionStatus={statuses} readOnly={!work.batch.canReview||saving||reloading} onChange={setContent}
+        descriptionActions={work.batch.canReview? <OzonDescriptionRewrite
+          key={`${work.batch.generation}:${work.reviewRevision}:${refresh}`} currentText={content.description||''}
+          apiRequest={apiRequest} disabled={saving||reloading}
+          context={{portalId,batchId:workflowBatchId,cardKey,generation:work.batch.generation,reviewRevision:work.reviewRevision}}
+          onApply={description=>setContent(current=>({...current,description}))} onReload={reload}/>:null}/>
       {work.batch.canReview?<>
         {!work.batch.scheduled?<div className="task-batch-actions">
           <p className="status-note">{errorText.workflow_schedule_required}</p>

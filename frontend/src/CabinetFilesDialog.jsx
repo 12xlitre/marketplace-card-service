@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, FileText, X } from "lucide-react";
 
-export default function CabinetFilesDialog({ portalId, loadAvailability, revision, busy = false, disabled = false, exportStatus = "", onDownloadSemantic, onDownloadContent, onClose, children }) {
+export default function CabinetFilesDialog({ portalId, loadAvailability, revision, busy = false, disabled = false, exportStatus = "", onDownloadSemantic, onDownloadContent, onClose, publicationOnly = false, children }) {
   const [availability, setAvailability] = useState({ status: "loading", semantic: false, content: false });
   const [retry, setRetry] = useState(0);
   const panelRef = useRef(null);
@@ -45,31 +45,36 @@ export default function CabinetFilesDialog({ portalId, loadAvailability, revisio
     };
   }, []);
 
+  const title = publicationOnly ? "Публикация контента в WB" : "Выгрузки кабинета";
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Выгрузки кабинета" onClick={(event) => {
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => {
       if (event.target === event.currentTarget && !busy) onClose();
     }}>
       <div className="modal cabinet-files-dialog" ref={panelRef}>
         <div className="modal-head">
-          <div><h2>Выгрузки кабинета</h2><p>Готовые файлы и загрузка согласованного СЯ.</p></div>
-          <button className="icon-btn" type="button" aria-label="Закрыть выгрузки" onClick={onClose} disabled={busy}><X size={17} /></button>
+          <h2>{title}</h2>
+          <button className="icon-btn" type="button" aria-label={publicationOnly ? "Закрыть публикацию" : "Закрыть выгрузки"} onClick={onClose} disabled={busy}><X size={17} /></button>
         </div>
         <div className="modal-body">
           {availability.status === "loading" ? <p className="status-note" role="status">Проверяем сохранённые результаты…</p> : null}
           {availability.status === "error" ? <div className="form-error" role="alert">
             Не удалось проверить сохранённые результаты. <button className="btn" type="button" onClick={() => setRetry((value) => value + 1)}>Повторить проверку</button>
           </div> : null}
-          <CabinetExportRow title="Семантическое ядро" emptyText="СЯ ещё не подготовлено" available={availability.semantic} status={availability.status}>
-            <button className="btn" type="button" onClick={onDownloadSemantic} disabled={disabled || busy} aria-busy={exportStatus === "semantic-loading" || undefined}>
-              <Download size={16} />{exportStatus === "semantic-loading" ? "Собираем СЯ" : "Скачать итоговое СЯ по кабинету"}
-            </button>
-          </CabinetExportRow>
-          <CabinetExportRow title="Итоговый контент" emptyText="Контент ещё не подготовлен" available={availability.content} status={availability.status}>
-            <button className="btn" type="button" onClick={onDownloadContent} disabled={disabled || busy} aria-busy={exportStatus === "content-loading" || undefined}>
-              <Download size={16} />{exportStatus === "content-loading" ? "Собираем контент" : "Скачать итоговый контент"}
-            </button>
-          </CabinetExportRow>
-          {exportStatus.endsWith("error") ? <p className="form-error" role="alert">Не удалось подготовить файл. Повторите скачивание.</p> : null}
+          {publicationOnly ? (
+            availability.status === "loaded" && !availability.content ? <p className="status-note">Принятого контента для публикации пока нет.</p> : null
+          ) : <>
+            <CabinetExportRow title="Семантическое ядро" emptyText="СЯ ещё не подготовлено" available={availability.semantic} status={availability.status}>
+              <button className="btn" type="button" onClick={onDownloadSemantic} disabled={disabled || busy} aria-busy={exportStatus === "semantic-loading" || undefined}>
+                <Download size={16} />{exportStatus === "semantic-loading" ? "Собираем СЯ" : "Скачать итоговое СЯ по кабинету"}
+              </button>
+            </CabinetExportRow>
+            <CabinetExportRow title="Итоговый контент" emptyText="Контент ещё не подготовлен" available={availability.content} status={availability.status}>
+              <button className="btn" type="button" onClick={onDownloadContent} disabled={disabled || busy} aria-busy={exportStatus === "content-loading" || undefined}>
+                <Download size={16} />{exportStatus === "content-loading" ? "Собираем контент" : "Скачать итоговый контент"}
+              </button>
+            </CabinetExportRow>
+            {exportStatus.endsWith("error") ? <p className="form-error" role="alert">Не удалось подготовить файл. Повторите скачивание.</p> : null}
+          </>}
           {children(availability)}
         </div>
       </div>

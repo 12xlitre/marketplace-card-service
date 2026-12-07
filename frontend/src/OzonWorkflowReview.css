@@ -1,0 +1,17 @@
+.ozon-description-rewrite {
+  margin-top: 16px;
+}
+
+.ozon-description-proposal {
+  margin-top: 12px;
+  padding: 12px;
+}
+
+.ozon-review-actions {
+  flex-wrap: wrap;
+}
+
+.ozon-review-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+}

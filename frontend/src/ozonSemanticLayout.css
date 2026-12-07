@@ -1,0 +1,97 @@
+.ozon-semantic-layout .detail-aside .list-row strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ozon-semantic-layout .detail-main,
+.ozon-semantic-layout .ozon-semantic-workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ozon-semantic-layout .detail-tabs {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ozon-semantic-workspace .btn {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.ozon-semantic-results {
+  grid-column: 1 / -1;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ozon-semantic-results .semantic-final-bar {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.25rem), 1fr));
+  align-items: start;
+}
+
+.ozon-semantic-results .semantic-final-bar span {
+  text-transform: none;
+}
+
+.ozon-keyword-group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ozon-keyword-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ozon-keyword-heading h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.ozon-keyword-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+  align-content: start;
+  gap: 8px;
+  max-height: min(34rem, 65vh);
+  overflow: auto;
+  padding: 2px;
+}
+
+.ozon-keyword-grid-actions {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+
+.ozon-keyword-grid .semantic-keyword {
+  align-items: center;
+}
+
+.ozon-keyword-grid:not(.ozon-keyword-grid-actions) .btn {
+  min-height: 34px;
+  padding: 4px 8px;
+}
+
+.ozon-keyword-grid-actions .semantic-keyword-main > span {
+  overflow-wrap: anywhere;
+}
+
+.ozon-keyword-grid-actions .semantic-keyword-actions {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.ozon-semantic-results > .semantic-relevance-group {
+  margin-top: 0;
+}
+
+.ozon-semantic-results > .semantic-relevance-group > .ozon-keyword-grid {
+  margin-top: 8px;
+}
+
+.ozon-keyword-more {
+  margin-top: 8px;
+}
