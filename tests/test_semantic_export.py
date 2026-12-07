@@ -57,6 +57,15 @@ class SemanticExportTest(unittest.TestCase):
         _,_,sheet=self.workbook(cards={'1001':{'card':{},'final':final}})
         self.assertEqual(sheet['E2'].value,0)
 
+    def test_manually_added_irrelevant_query_shows_the_override_in_the_workbook(self):
+        added = {**ADD, 'relevance': 'irrelevant', 'manualDecision': 'included',
+                 'relevanceReason': 'Модель указала другое назначение.', 'relevanceEvidence': []}
+        final = {**FINAL, 'selected': [added], 'semanticCore': {**FINAL['semanticCore'], 'allKeywords': [added]}}
+        _, _, sheet = self.workbook(cards={'1001': {'card': {}, 'final': final}})
+        self.assertEqual(sheet['D2'].value, ADD['query'])
+        self.assertTrue(sheet['F2'].value.startswith('Добавлено вручную. Модель сочла запрос нерелевантным.\n'))
+        self.assertIn(added['relevanceReason'], sheet['F2'].value)
+
     def test_new_and_old_workbooks_import_agreements_and_reject_protected_changes(self):
         raw,book,sheet=self.workbook()
         for legacy in (False,True):

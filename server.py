@@ -18949,7 +18949,7 @@ def semantic_reconcile_result(core, payload, marketplace):
                 and ((audit_int(row.get('ozonCount' if marketplace == 'Ozon' else 'wbCount'), 0) > 0) if shortlist else
                      (audit_int(row.get('ozonCount'), 0) > 0 or (marketplace != 'Ozon' and audit_int(row.get('wbCount'), 0) > 0)))
                 and row.get('manualDecision') != 'excluded'
-                and (row['relevance'] == 'relevant' or row['relevance'] == 'disputed' and row.get('manualDecision') == 'included')
+                and (row['relevance'] == 'relevant' or row.get('manualDecision') == 'included')
                 and (automatic_keys is None or (audit_normalized(row['query']) in automatic_keys and row.get('selectionGroup') not in manual_groups)
                      or row.get('manualDecision') == 'included'))
   if shortlist:
@@ -26336,10 +26336,11 @@ def semantic_export_ranking_rows(core):
 
 def semantic_addition_explanation(row, core=None):
   source = next((r for r in (core or {}).get('allKeywords') or [] if audit_normalized(r.get('query'))==audit_normalized(row.get('query'))),{})
+  override = 'Добавлено вручную. Модель сочла запрос нерелевантным.' if row.get('relevance') == 'irrelevant' else ''
   reason = audit_str(source.get('relevanceReason') or row.get('relevanceReason') or row.get('reason'),2000)
   evidence = source.get('relevanceEvidence') or row.get('relevanceEvidence') or []
   quote = audit_str(evidence[0].get('quote'),500) if evidence and isinstance(evidence[0],dict) else ''
-  return '\n'.join(filter(None,[reason,'В карточке: «'+quote+'»' if quote else '']))
+  return '\n'.join(filter(None,[override,reason,'В карточке: «'+quote+'»' if quote else '']))
 
 
 def workflow_workbook(file_id, batch, kind, version, snapshots):

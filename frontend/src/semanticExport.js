@@ -10,9 +10,10 @@ export function semanticExportHeaders(marketplace) {
 }
 
 export function semanticAdditionExplanation(row) {
+  const override = row?.relevance === 'irrelevant' ? 'Добавлено вручную. Модель сочла запрос нерелевантным.' : '';
   const reason = String(row?.relevanceReason || row?.reason || '').trim();
   const quote = row?.relevanceEvidence?.[0]?.quote;
-  return [reason, quote ? `В карточке: «${quote}»` : ''].filter(Boolean).join('\n');
+  return [override, reason, quote ? `В карточке: «${quote}»` : ''].filter(Boolean).join('\n');
 }
 
 export function semanticExportRows(current, ranked, selected, removed, marketplace, appendRows = 0) {

@@ -56,7 +56,7 @@ export function reconcileSemanticRelevance(core, selected = [], previousCores = 
     return !existingKeys.has(key) && !removedKeys.has(key)
       && hasSemanticDemand(row, core)
       && row.manualDecision !== "excluded"
-      && (row.relevance === "relevant" || (row.relevance === "disputed" && row.manualDecision === "included"))
+      && (row.relevance === "relevant" || row.manualDecision === "included")
       && (!shortlistKeys || (shortlistKeys.has(key) && !manualGroups.has(row.selectionGroup)) || row.manualDecision === "included");
   });
   return { core: { ...core, allKeywords: rows,

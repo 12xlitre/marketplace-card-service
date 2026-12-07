@@ -152,6 +152,29 @@ class SemanticJobsTest(unittest.TestCase):
         self.assertEqual(self.finish(job)['status'], 'ready')
         self.assertEqual(server.get_card_draft(self.wb, '1001', USER)['draft']['meta']['semanticCoreSelected'], [])
 
+    def test_repeat_collection_preserves_explicitly_included_irrelevant_queries(self):
+        def reject(card, rows):
+            return [{**row, 'relevance': 'irrelevant', 'relevanceReason': 'Другой товар', 'relevanceEvidence': []}
+                    for row in rows]
+
+        for portal, marketplace in ((self.wb, 'Wildberries'), (self.ozon, 'Ozon')):
+            with self.subTest(marketplace=marketplace):
+                result = source(3, marketplace)
+                included, _, no_demand = result['semanticCore']['allKeywords']
+                no_demand.update(wbCount=0, ozonCount=0)
+                initial = {'selected': [included], 'decisions': [
+                    {'query': row['query'], 'manualDecision': 'included'} for row in (included, no_demand)]}
+                with patch.object(server, 'semantic_classify_query_batch', side_effect=reject):
+                    done = self.finish(self.create(portal=portal, result=result, selection_state=initial))
+                self.assertEqual(done['status'], 'ready')
+                if marketplace == 'Ozon':
+                    saved = server.get_ozon_semantic_draft(portal, '1001', USER)['draft']['draft']['selected']
+                else:
+                    saved = server.get_card_draft(portal, '1001', USER)['draft']['meta']['semanticCoreSelected']
+                self.assertEqual([row['query'] for row in saved], [included['query']])
+                self.assertEqual(saved[0]['relevance'], 'irrelevant')
+                self.assertEqual(saved[0]['manualDecision'], 'included')
+
     def test_unsaved_and_concurrently_saved_manual_decisions_are_both_retained(self):
         rows = source(3)['semanticCore']['allKeywords']
         def payload(selected, decisions):

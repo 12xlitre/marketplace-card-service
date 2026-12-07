@@ -1,10 +1,11 @@
+import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { expandSemanticShortlist, hasSemanticDemand, hasSemanticShortlist, mergeSemanticShortlist, reconcileSemanticRelevance, relevanceQueryKey, sortSemanticReviewRows } from "./semanticRelevance";
 
 const groups = [
   ["relevant", "Релевантные", "Можно исключить отдельные запросы."],
   ["disputed", "Спорные", "Проверьте обоснование. Добавление — по решению специалиста."],
-  ["irrelevant", "Нерелевантные", "Не входят в СЯ: содержание карточки не подтверждает запрос."],
+  ["irrelevant", "Нерелевантные", "Проверьте причину отклонения. Подходящий запрос можно добавить вручную."],
 ];
 
 export default function SemanticRelevancePanel({ core, marketplace = core?.marketplace, selected = [], selectedShownSeparately = false, existingKeys, removalKeys, search = "", subjectFilter = "", excludeWords = "", readOnly, onInclude, onExclude, onToggleRemoval, formatMeta, shortlistKey, onPrepareShortlist, onChangeShortlist }) {
@@ -106,9 +107,10 @@ export default function SemanticRelevancePanel({ core, marketplace = core?.marke
                       {row.relevanceEvidence?.length ? <em>В карточке: «{row.relevanceEvidence[0].quote}»</em> : null}
                       <em>{existing ? (included ? "Уже в карточке или ранжируется" : "Предложен к исключению из карточки") : included ? "Включён в СЯ" : equivalentCurrent ? "Этот смысл уже учтён в карточке" : row.manualDecision === "excluded" ? "Исключён специалистом" : !demand ? "Для включения нужна прямая частотность" : "Не включён в СЯ"}</em>
                     </div>
-                    {status !== "irrelevant" ? (
+                    {status !== "irrelevant" || !existing ? (
                       <button className={"btn mini" + (included ? " danger" : "")} type="button" disabled={readOnly || preparing || (!included && equivalentCurrent) || (!existing && !demand)}
                         onClick={() => existing ? onToggleRemoval(row) : included ? onExclude(row) : onInclude(row)}>
+                        {status === "irrelevant" && !included ? <Plus size={14} aria-hidden="true" /> : null}
                         {included ? "Исключить" : existing ? "Оставить" : equivalentCurrent ? "Уже учтён" : status === "review" ? "Добавить после проверки" : status === "duplicate" ? "Выбрать этот вариант" : row.manualDecision === "excluded" ? "Вернуть в СЯ" : "Добавить в СЯ"}
                       </button>
                     ) : null}

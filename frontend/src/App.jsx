@@ -17792,7 +17792,7 @@ function CardDetailScreen({ card, portal, currentUser, onBack, backLabel = "Ка
     let fallbackReport = null;
     const shouldCreateFallbackReport = activeSemanticCore
       && !semanticCleared
-      && (!reportSource.length || !reportSource.some((report) => semanticReportCandidateCount(report)));
+      && !reportSource.some((report) => hasSemanticRelevance(report.semanticCore) || semanticReportCandidateCount(report));
     if (shouldCreateFallbackReport) {
       fallbackReport = semanticReportFromCore(activeSemanticCore, normalizedSelection, {
         seedQuery: semanticSeedForActiveCore,
@@ -17830,7 +17830,7 @@ function CardDetailScreen({ card, portal, currentUser, onBack, backLabel = "Ка
     let fallbackReport = null;
     const shouldCreateFallbackReport = activeSemanticCore
       && !semanticCleared
-      && (!reportSource.length || !reportSource.some((report) => semanticReportCandidateCount(report)));
+      && !reportSource.some((report) => hasSemanticRelevance(report.semanticCore) || semanticReportCandidateCount(report));
     if (shouldCreateFallbackReport) {
       fallbackReport = semanticReportFromCore(activeSemanticCore, normalizedSelection, {
         seedQuery: semanticSeedForActiveCore,
@@ -18214,7 +18214,7 @@ function CardDetailScreen({ card, portal, currentUser, onBack, backLabel = "Ка
     if (!hasSemanticRelevance(semanticCore)) return;
     const nextCore = setSemanticRelevanceDecision(semanticCore, item, decision);
     setSemanticCore(nextCore);
-    setSemanticCoreReports((reports) => reports.map((report) => report.id === semanticActiveReportId
+    setSemanticCoreReports((reports) => reports.map((report, index) => report.id === semanticActiveReportId || (!semanticActiveReportId && index === 0)
       ? { ...report, semanticCore: compactSemanticCore(nextCore) } : report));
   }
 

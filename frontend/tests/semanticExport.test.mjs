@@ -15,6 +15,7 @@ test('each marketplace exports one frequency, three solid header blocks and the 
     assert.equal(rows[1][6].style,9);assert.equal(rows[1][9].style,9);
   }
   assert.equal(semanticExportRows([],[],[{...add,ozonCount:0}],[],'Ozon')[1][4].value,'');
+  assert.match(semanticExportRows([],[],[{...add,relevance:'irrelevant'}],[],'Ozon')[1][5].value,/^Добавлено вручную\./);
 });
 
 test('long service explanations wrap to a readable initial row height',()=>{

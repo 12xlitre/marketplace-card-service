@@ -37,9 +37,12 @@ test("manual exclusions survive another collection and reload", () => {
   assert.equal(after.core.allKeywords[0].manualDecision, "excluded");
 });
 
-test("disputed needs explicit inclusion; irrelevant never enters", () => {
+test("manual inclusion overrides disputed and irrelevant verdicts without erasing them", () => {
   const edited = setSemanticRelevanceDecision(setSemanticRelevanceDecision(core, disputed, "included"), irrelevant, "included");
-  assert.deepEqual(reconcileSemanticRelevance(core, [], [edited]).selected.map((row) => row.query), [relevant.query, disputed.query]);
+  const after = reconcileSemanticRelevance(core, [], [edited]);
+  assert.deepEqual(after.selected, [relevant, { ...disputed, manualDecision: "included" }, { ...irrelevant, manualDecision: "included" }]);
+  const excluded = setSemanticRelevanceDecision(after.core, irrelevant, "excluded");
+  assert.deepEqual(reconcileSemanticRelevance(core, after.selected, [excluded]).selected.map(row => row.query), [relevant.query, disputed.query]);
 });
 
 test("current keys, removal proposals and unverified frequency do not become new additions", () => {
@@ -56,6 +59,8 @@ test("a new rejection removes a previous unconfirmed selection while keeping ano
 test("Ozon requires Ozon frequency and retains manual decisions across different seeds", () => {
   const ozon = { ...core, marketplace: "Ozon", allKeywords: [{ ...relevant, ozonCount: 40 }, disputed, irrelevant] };
   assert.equal(reconcileSemanticRelevance({ ...core, marketplace: "Ozon" }).selected.length, 0);
+  const noOzonDemand = setSemanticRelevanceDecision(ozon, irrelevant, "included");
+  assert.ok(!reconcileSemanticRelevance(ozon, [], [noOzonDemand]).selected.some(row => row.query === irrelevant.query));
   const excluded = setSemanticRelevanceDecision(ozon, relevant, "excluded");
   const anotherSeed = reconcileSemanticRelevance({ ...ozon, allKeywords: [disputed] }, [], [excluded]);
   const returned = reconcileSemanticRelevance(ozon, [], [anotherSeed.core]);
