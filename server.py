@@ -25711,6 +25711,18 @@ def workflow_content_comparison(portal, batch_id, card_key, user, include_work=F
   ][:30]}
 
 
+def workflow_locate(batch_id, user):
+  with semantic_job_connection() as db:
+    row = db.execute('SELECT portal_id FROM workflow_batches WHERE id=?', (batch_id,)).fetchone()
+    if not row:
+      raise workflow_error('workflow_task_not_found', 404)
+    try:
+      workflow_batch(db, row['portal_id'], batch_id, user)
+    except PermissionError:
+      raise workflow_error('workflow_task_not_found', 404) from None
+    return {'portalId': str(row['portal_id'])}
+
+
 def workflow_public_delivery(db, row, manager):
   data=json.loads(row['payload_json'])
   result={key:row[key] for key in ('id','batch_id','kind','status','error','created_at','updated_at')}
@@ -25733,15 +25745,15 @@ def workflow_public_delivery(db, row, manager):
 def workflow_list(portal, user, batch_id=None):
   with semantic_job_connection() as db:
     record,current,manager = workflow_access(db,portal,user)
+    if batch_id:
+      row = workflow_batch(db,portal,batch_id,current)
+      return {'batch':workflow_public_batch(db,row,record['marketplace'],detail=True)}
     people = []
     roles = portal_team_roles_from_db(db,portal)
     # Finish this reader before permission checks open their own connections.
     for row in db.execute('SELECT * FROM users WHERE is_active=1 ORDER BY full_name').fetchall():
       if user_can_access_portal(row,portal):
         people.append({'login':row['login'],'name':row['full_name'],'canExecute':row['user_role'] in ('tech','admin') or roles.get('tech')==row['login']})
-    if batch_id:
-      row = workflow_batch(db,portal,batch_id,current)
-      return {'batch':workflow_public_batch(db,row,record['marketplace'],detail=True)}
     batches = db.execute('SELECT * FROM workflow_batches WHERE portal_id=? ORDER BY created_at DESC,id',(portal,)).fetchall()
     visible = [r for r in batches if manager or r['assignee']==current['login'] or user_has_global_portal_access(current)]
     plans = []
@@ -25830,6 +25842,50 @@ def workflow_calendar_load(db, login, day, exclude=''):
                     (login,day,exclude,login,day,exclude)).fetchone()[0]
 
 
+def workflow_reassign_task(portal, payload, user):
+  with semantic_job_connection() as db:
+    db.execute('BEGIN IMMEDIATE')
+    batch = workflow_batch(db, portal, payload.get('batchId'), user, manage=True, write=True)
+    generation = payload.get('generation')
+    if generation is not None and (type(generation) is not int or generation != batch['generation']):
+      raise workflow_error('workflow_version_conflict', 409)
+    assignee = workflow_assignee(db, portal, audit_str(payload.get('assignee'), 120))
+    result = {'reassigned': True, 'assignee': assignee}
+    if assignee == batch['assignee']:
+      return result
+    previous_assignee = payload.get('previousAssignee')
+    if previous_assignee is not None and previous_assignee != batch['assignee']:
+      raise workflow_error('workflow_version_conflict', 409)
+    if batch['status'] in ('approved', 'cancelled', 'archived'):
+      raise workflow_error('workflow_task_closed', 409)
+    active_jobs = db.execute("""SELECT 1 FROM workflow_cards c
+      LEFT JOIN semantic_jobs j ON j.id=c.job_id WHERE c.batch_id=?
+      AND (c.state='running' OR j.status IN (?,?,?,?)) LIMIT 1""",
+      (batch['id'], *SEMANTIC_JOB_ACTIVE)).fetchone()
+    if batch['status'] in ('collecting', 'generating') or active_jobs:
+      raise workflow_error('workflow_reassign_busy', 409)
+    slots = db.execute("""SELECT day,minutes,start_minute FROM workflow_schedule WHERE batch_id=?
+      UNION ALL SELECT day,NULL,NULL FROM workflow_day_assignments WHERE batch_id=? ORDER BY day""",
+      (batch['id'], batch['id'])).fetchall()
+    settings = db.execute('SELECT weekdays_json FROM workflow_people WHERE login=?', (assignee,)).fetchone()
+    weekdays = json.loads(settings[0]) if settings else [0,1,2,3,4]
+    for slot in slots:
+      day, minutes, start = slot
+      used = workflow_calendar_load(db, assignee, day, batch['id'])
+      if dt.date.fromisoformat(day).weekday() not in weekdays:
+        raise workflow_error('workflow_reassign_calendar_conflict', 409, day=day, reason='workflow_nonworking_day')
+      if used + (minutes or 1) > 480:
+        raise workflow_error('workflow_reassign_calendar_conflict', 409, day=day, reason='workflow_day_overloaded')
+      if minutes is not None and workflow_calendar_overlap(db, assignee, day, start, minutes, batch['id']):
+        raise workflow_error('workflow_reassign_calendar_conflict', 409, day=day, reason='workflow_time_overlap')
+    db.execute('UPDATE workflow_batches SET assignee=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (assignee, batch['id']))
+    db.execute('UPDATE workflow_schedule SET assignee=? WHERE batch_id=?', (assignee, batch['id']))
+    db.execute('UPDATE workflow_day_assignments SET assignee=? WHERE batch_id=?', (assignee, batch['id']))
+    workflow_event(db, portal, user, 'task_reassigned', batch['period_id'], batch['id'],
+                   previousAssignee=batch['assignee'], assignee=assignee)
+  return result
+
+
 def workflow_calendar_context(db, user):
   current=db.execute('SELECT * FROM users WHERE login=? AND is_active=1',(user_login_value(user),)).fetchone()
   if not current: raise PermissionError('forbidden')
@@ -25857,7 +25913,8 @@ def workflow_calendar_tasks(db, current, portals, teams, manage):
       if row['id'] in tasks:
         plan=db.execute('SELECT data_json FROM workflow_plans WHERE period_id=? AND portal_id=?',(row['period_id'],portal)).fetchone() if row['period_id'] else None
         plan_data=json.loads(plan[0]) if plan else {}
-        tasks[row['id']].update(periodId=str(row['period_id'] or ''),planTitle=plan_data.get('title',''),periodStart=plan_data.get('start',''),periodEnd=plan_data.get('end',''))
+        tasks[row['id']].update(periodId=str(row['period_id'] or ''),planTitle=plan_data.get('title',''),periodStart=plan_data.get('start',''),periodEnd=plan_data.get('end',''),
+                                kind=row['kind'],fields=json.loads(row['fields_json']))
     # Existing manual tasks remain their original tasks; reading never creates a
     # batch or starts providers. Scheduling uses a separate small slot table.
     groups={}
@@ -27976,6 +28033,8 @@ class OpticardsHandler(BaseHTTPRequestHandler):
         result=workflow_settings(user,data if method=='POST' else None)
       elif path=='/api/content-workflow/calendar' and method=='GET':
         result=workflow_calendar(user,data.get('assignee'),data.get('start'),data.get('end'))
+      elif path=='/api/content-workflow/locate' and method=='GET':
+        result=workflow_locate(data.get('batch_id'),user)
       elif path=='/api/content-workflow/crm-deals' and method=='GET' and not (data.get('portalId') or data.get('portal_id')):
         result=workflow_crm_deals(None,user,data.get('q',''),data.get('start','0'),data.get('closed','0'))
       elif path=='/api/content-workflow/crm-preview' and method=='POST':
@@ -28023,7 +28082,8 @@ class OpticardsHandler(BaseHTTPRequestHandler):
           actions={'create_plan':workflow_create_plan,'revise_plan':workflow_revise_plan,'approve_plan':workflow_approve_plan,'standalone':workflow_create_standalone,
                    'calendar_assign_day':workflow_calendar_assign_day,'calendar_unassign_day':workflow_calendar_unassign_day,
                    'calendar_schedule':workflow_calendar_schedule,'calendar_unschedule':workflow_calendar_unschedule,
-                   'content_task':workflow_content_task,'schedule':workflow_schedule_task,'start':workflow_start_batch,'cancel':workflow_start_batch,'regenerate':workflow_start_batch,
+                   'content_task':workflow_content_task,'reassign_task':workflow_reassign_task,'schedule':workflow_schedule_task,
+                   'start':workflow_start_batch,'cancel':workflow_start_batch,'regenerate':workflow_start_batch,
                    'review_card':workflow_review_card,'export_files':workflow_export_files,'export_plan':workflow_export_plan,
                    'mail_draft':workflow_mail_draft,'send_mail':workflow_enqueue_mail,'link_deal':workflow_crm_bind,'unlink_deal':workflow_crm_bind,'reconcile_mail':workflow_crm_reconcile}
           if action=='preview_deal':

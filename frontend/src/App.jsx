@@ -279,11 +279,17 @@ function readSavedAppView() {
       return { screen: requestedScreen };
     }
     const portalId = params.get("portal");
+    const workflowId = params.get("workflow");
     if (portalId && /^[1-9]\d*$/.test(portalId)) {
       const tab = params.get("tab");
-      params.delete("portal"); params.delete("tab");
-      window.history.replaceState(window.history.state, "", `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`);
+      if (!workflowId) {
+        params.delete("portal"); params.delete("tab");
+        window.history.replaceState(window.history.state, "", `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`);
+      }
       return { screen: "seller", portalId, sellerTab: sellerTabs.has(tab) ? tab : "tasks" };
+    }
+    if (workflowId) {
+      return { screen: "cabinets", workflowId };
     }
     const saved = JSON.parse(localStorage.getItem(appViewStorageKey) || "null");
     if (!saved || typeof saved !== "object") {
@@ -299,6 +305,18 @@ function readSavedAppView() {
   } catch {
     return {};
   }
+}
+
+function updateWorkflowAddress(workflowId, portalId, tab = "tasks") {
+  const url = new URL(window.location.href);
+  if (workflowId && portalId) {
+    url.searchParams.set("portal", portalId);
+    url.searchParams.set("tab", tab);
+    url.searchParams.set("workflow", workflowId);
+  } else {
+    ["portal", "tab", "workflow"].forEach((key) => url.searchParams.delete(key));
+  }
+  window.history.replaceState(window.history.state, "", url);
 }
 
 function normalizeSellerTab(value) {
@@ -6347,6 +6365,16 @@ export default function App() {
   }, [currentUser, displayScreen, selectedClientId, selectedPortalId, selectedCardKey, sellerTab]);
 
   useEffect(() => {
+    if (!currentUser) return;
+    const params = new URLSearchParams(window.location.search);
+    const linkedPortal = params.get("portal");
+    if (!params.get("workflow") || !/^[1-9]\d*$/.test(linkedPortal || "")) return;
+    if (screen !== "seller" || String(selectedPortalId) !== linkedPortal || !["tasks", "work-periods"].includes(sellerTab)) {
+      updateWorkflowAddress();
+    }
+  }, [currentUser, screen, selectedPortalId, sellerTab]);
+
+  useEffect(() => {
     writeBrowserValue(helpModeStorageKey, helpEnabled ? "1" : "0");
   }, [helpEnabled]);
 
@@ -6395,10 +6423,14 @@ export default function App() {
   }
 
   async function loadAppData(user) {
-    const [usersResult, portalsResult, integrationResult] = await Promise.allSettled([
+    const params = new URLSearchParams(window.location.search);
+    const linkedWorkflow = initialView.workflowId && params.get("workflow") === initialView.workflowId
+      && !/^[1-9]\d*$/.test(params.get("portal") || "") ? initialView.workflowId : "";
+    const [usersResult, portalsResult, integrationResult, workflowLocation] = await Promise.allSettled([
       apiRequest("/api/users"),
       apiRequest("/api/portals?view=summary"),
       apiRequest("/api/integrations/mpstats"),
+      linkedWorkflow ? apiRequest("/api/content-workflow/locate?batch_id=" + encodeURIComponent(linkedWorkflow)) : null,
     ]);
     const nextUsers = usersResult.status === "fulfilled" ? normalizeUserList(usersResult.value.users || []) : [];
     const teamRoles = defaultTeamFromUsers(nextUsers.length ? nextUsers : [user, ...hardcodedDirectoryFallback]);
@@ -6407,8 +6439,23 @@ export default function App() {
       ...portal, ownerLogin: teamRoles.lead, teamRoles,
       memberLogins: uniqueLogins(Object.values(teamRoles)),
     }));
-    setUserPortals(portalsResult.status === "fulfilled" ? (portalsResult.value.portals || []).map(normalizePortal) : []);
+    const nextPortals = portalsResult.status === "fulfilled" ? (portalsResult.value.portals || []).map(normalizePortal) : [];
+    setUserPortals(nextPortals);
     setMpstatsIntegration(integrationResult.status === "fulfilled" ? integrationResult.value.integration || null : null);
+    if (linkedWorkflow) {
+      const portalId = workflowLocation.status === "fulfilled" ? workflowLocation.value?.portalId : null;
+      const portal = nextPortals.find((item) => String(item.id) === String(portalId) && item.isActive !== false);
+      if (portal) {
+        updateWorkflowAddress(linkedWorkflow, portal.id);
+        setSelectedClientId(portalClientKey(portal));
+        setSelectedPortalId(portal.id);
+        setSellerTab("tasks");
+        setScreen("seller");
+      } else {
+        updateWorkflowAddress();
+        setNotice("Не удалось открыть задачу по ссылке. Проверьте доступ к кабинету.");
+      }
+    }
   }
 
   async function refreshPortals() {
@@ -9501,7 +9548,7 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
               const card = (portal.realCards || []).find((item) => ozonCardStableKey(item) === key);
               if (card) onOpenCard(card);
             }} /> : null}
-            {activeSellerTab === "tasks" ? (
+            {activeSellerTab === "tasks" && (portal.isDemo || ozonTasks.length > 0) ? (
               <OzonTasksPanel
                 portalId={portal.id}
                 onAutomaticTasksUpdated={(updatedTasks) => setOzonWorkState((current) => ({ ...current, tasks: current.tasks.map((task) => updatedTasks.find((item) => item.id === task.id) || task) }))}
@@ -11300,6 +11347,7 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, workState, work
 
 function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", semanticImportStatus = "", semanticImportError = "", semanticImportPreview = null, semanticImportDisabled = false, onPickSemanticImportFile, onApplySemanticImport, workPeriods = [], workPeriodsStatus = "idle", taskActionStatus = "", onOpenCard, onUpdateTaskStatus, onUpdateTaskGroupStatus, onLinkTaskGroup, onUnlinkTaskGroup, onDeleteTaskGroup, onDeleteTask }) {
   const tasks = Array.isArray(workState?.tasks) ? workState.tasks : [];
+  const taskCardCount = new Set(tasks.map((task) => task.cardKey)).size;
   const events = Array.isArray(workState?.recentEvents) ? workState.recentEvents : [];
   const [taskFilter, setTaskFilter] = useState("all");
   const [linkingGroup, setLinkingGroup] = useState(null);
@@ -11335,10 +11383,10 @@ function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, w
     const hasCards = Array.isArray(cards) && cards.length > 0;
     return (
       <OzonPlaceholderPanel
-        title="Задачи Ozon"
+        title="Задачи из карточек Ozon"
         copy={hasCards
-          ? "Ozon-задач пока нет. Выберите карточки во вкладке Кабинет и нажмите Взять в работу."
-          : "Ozon-задач пока нет, потому что в кабинете еще нет сохраненных Ozon-карточек."}
+          ? "Выберите карточки во вкладке «Кабинет» и нажмите «Взять в работу»."
+          : "Загрузите карточки Ozon, чтобы взять их в работу."}
         tag="нет задач"
         steps={hasCards
           ? ["1. Откройте вкладку Кабинет.", "2. Отметьте нужные SKU / offer ID.", "3. Создайте Ozon-задачу кнопкой Взять в работу."]
@@ -11351,10 +11399,10 @@ function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, w
     <section className="workspace-strip ozon-task-workspace">
       <div className="strip-head">
         <div>
-          <h2>Задачи Ozon</h2>
-          <p>Задачи по Ozon-карточкам. Статусы читают сохраненное итоговое СЯ и итоговый контент из Ozon-таблиц.</p>
+          <h2>Задачи из карточек Ozon</h2>
+          <p>Задачи, созданные через «Взять в работу» во вкладке «Кабинет».</p>
         </div>
-        <Tag tone={["local-fallback", "unsaved"].includes(workStatus) ? "amber" : "blue"}>{workStatus === "saving" ? "сохраняем" : workStatus === "unsaved" ? "не сохранено" : workStatus === "local-fallback" ? "локально" : `${formatNumber(tasks.length)} задач`}</Tag>
+        <Tag tone={["local-fallback", "unsaved"].includes(workStatus) ? "amber" : "blue"}>{workStatus === "saving" ? "сохраняем" : workStatus === "unsaved" ? "не сохранено" : workStatus === "local-fallback" ? "локально" : `${formatNumber(taskCardCount)} ${pluralRu(taskCardCount, "карточка", "карточки", "карточек")}`}</Tag>
       </div>
 
       <div className="cards-work-summary">
@@ -11412,7 +11460,7 @@ function OzonTasksPanel({ portalId, onAutomaticTasksUpdated, cards, workState, w
             {label}
           </button>
         ))}
-        <span>{draftStatus === "loading" ? "загружаем результаты" : `${formatNumber(visibleGroupCount)} пачек · ${formatNumber(tasks.length)} карточек`}</span>
+        <span>{draftStatus === "loading" ? "загружаем результаты" : `${formatNumber(visibleGroupCount)} ${pluralRu(visibleGroupCount, "пачка", "пачки", "пачек")}`}</span>
       </div>
 
       <div className="task-section-list ozon-task-section-list">

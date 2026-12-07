@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {nextWorkflowContentCard, ozonWorkflowReviewStatus, workflowCalendarLabel, workflowCardRun, workflowDeliveryText, workflowSemanticProgress} from '../src/workflowPresentation.js';
+import {nextWorkflowContentCard, ozonWorkflowReviewStatus, workflowCalendarLabel, workflowCardRun, workflowContentTaskTitle, workflowDeliveryText, workflowSemanticProgress, workflowTaskTitle} from '../src/workflowPresentation.js';
+
+test('default content task titles identify the chosen fields and keep custom names',()=>{
+  assert.equal(workflowContentTaskTitle(['title']),'Заголовки по СЯ');
+  assert.equal(workflowContentTaskTitle(['description']),'Описания по СЯ');
+  assert.equal(workflowContentTaskTitle(['characteristics','description']),'Описания и характеристики по СЯ');
+  assert.equal(workflowContentTaskTitle(['title','description','characteristics']),'Контент по СЯ');
+  const task={kind:'content',id:'existing',title:'Контент по СЯ',fields:['description'],cards:[{cardKey:'1'}]};
+  assert.equal(workflowTaskTitle(task),'Описания по СЯ');
+  assert.equal(workflowCardRun(task,'1').title,'Описания по СЯ');
+  assert.equal(task.title,'Контент по СЯ');
+  assert.equal(workflowTaskTitle({...task,title:'Описания для запуска бренда'}),'Описания для запуска бренда');
+});
 
 test('work included in a period does not imply a calendar day',()=>{
   assert.equal(workflowCalendarLabel({status:'planned',periodId:'16'}),'День выполнения не назначен');

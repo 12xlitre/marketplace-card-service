@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, GripVertical, Search, Users, X} from 'lucide-react';
 import './workCalendar.css';
+import {workflowTaskTitle} from './workflowPresentation';
 
 const api='/api/content-workflow';
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
@@ -15,6 +16,11 @@ const needsEstimate=task=>!task.schedule.length||task.schedule.some(s=>s.planned
 const pendingSlot=task=>task.schedule.find(s=>s.plannedOnly);
 const taskIncludesDay=(task,day)=>!task.periodStart||(task.periodStart<=day&&day<=task.periodEnd);
 const canPlaceTime=(task,data)=>task.canEdit&&(task.assignee===data.login||(!task.closed&&data.canScheduleForOthers===true));
+
+function formatCalendarTasks(data){
+  const withTitle=task=>({...task,title:workflowTaskTitle(task)});
+  return {...data,tasks:data.tasks.map(withTitle),days:data.days.map(day=>({...day,tasks:day.tasks.map(withTitle)}))};
+}
 
 function taskCalendarDay(task, preferredDay, people){
   if(!task.periodStart)return preferredDay;
@@ -46,7 +52,7 @@ export default function WorkCalendar({apiRequest}){
   const [query,setQuery]=useState(''),[editing,setEditing]=useState(null),[picker,setPicker]=useState(null),[placing,setPlacing]=useState(null),[focusPeriod,setFocusPeriod]=useState(entry.period);
   const rangeStart=view==='month'?monday(selectedDay.slice(0,7)+'-01'):start,rangeEnd=view==='month'?shift(rangeStart,41):shift(start,6);
   useEffect(()=>{const p=new URLSearchParams(location.search);for(const key of ['calendarAssignee','calendarPeriod','calendarTask','calendarDate'])p.delete(key);history.replaceState(history.state,'',location.pathname+(p.size?'?'+p:'')+location.hash)},[]);
-  useEffect(()=>{let active=true,timer;setLoading(true);const poll=async()=>{try{const result=await apiRequest(api+'/calendar?start='+rangeStart+'&end='+rangeEnd+(assignee?'&assignee='+encodeURIComponent(assignee):''));if(active){setData(result);setError('')}}catch(e){if(active)setError(errorText(e.message))}finally{if(active){setLoading(false);timer=setTimeout(poll,15000)}}};poll();return()=>{active=false;clearTimeout(timer)}},[rangeStart,rangeEnd,assignee,refresh]);
+  useEffect(()=>{let active=true,timer;setLoading(true);const poll=async()=>{try{const result=await apiRequest(api+'/calendar?start='+rangeStart+'&end='+rangeEnd+(assignee?'&assignee='+encodeURIComponent(assignee):''));if(active){setData(formatCalendarTasks(result));setError('')}}catch(e){if(active)setError(errorText(e.message))}finally{if(active){setLoading(false);timer=setTimeout(poll,15000)}}};poll();return()=>{active=false;clearTimeout(timer)}},[rangeStart,rangeEnd,assignee,refresh]);
   const changeWeek=useCallback(day=>{setStart(monday(day));setSelectedDay(day)},[]);
   useEffect(()=>{
     if(!entry.task||!data||focusedTask.current)return;

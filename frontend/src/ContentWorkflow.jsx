@@ -1,10 +1,10 @@
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import './contentWorkflow.css';
 import {MailComposer} from './ClientMail';
 import {DayDialog} from './WorkCalendar';
 import {cardSelectionIssues, cardSelectionSummary, matchWorkflowCards, workflowCardKey, workflowCardIdentifiers} from './workflowCardSelection';
 import {visibleWorkflowBatches} from './workflowTaskVisibility';
-import {nextWorkflowContentCard, workflowCalendarLabel, workflowCalendarTaskHref, workflowCardRun, workflowDeliveryText, workflowSemanticProgress} from './workflowPresentation';
+import {nextWorkflowContentCard, workflowCalendarLabel, workflowCalendarTaskHref, workflowCardRun, workflowContentTaskTitle, workflowDeliveryText, workflowSemanticProgress, workflowTaskTitle} from './workflowPresentation';
 import WorkflowContentFields from './WorkflowContentFields';
 
 const endpoint='/api/content-workflow';
@@ -38,6 +38,9 @@ const messages={semantic_source_rate_limited:'MPStats ограничил час�
   workflow_invalid_smtp:'Укажите SMTP-сервер, порт и защищённый режим подключения.'};
 messages.workflow_pdf_text_too_long='Название клиента или контакты менеджера не помещаются в PDF. Сократите их и повторите.';
 messages.workflow_pdf_unsupported_character='В данных для PDF есть неподдерживаемый символ. Уберите эмодзи или необычные знаки и повторите.';
+messages.workflow_task_not_found='Задача недоступна по этой ссылке.';
+messages.workflow_reassign_busy='Дождитесь окончания обработки карточек перед сменой исполнителя.';
+messages.workflow_reassign_calendar_conflict='У нового исполнителя конфликт в календаре. Проверьте его рабочие дни и занятость.';
 const keyOf=workflowCardKey;
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
 const shift=(day,n)=>{const date=new Date(day+'T12:00:00Z');date.setUTCDate(date.getUTCDate()+n);return date.toISOString().slice(0,10)};
@@ -50,39 +53,86 @@ async function attachment(file,limit=2*1024*1024){
   return {name:file.name,type:file.type,size:file.size,dataUrl};
 }
 
-export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportReport,onNotice,mode='periods'}){
-  const [data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const [selected,setSelected]=useState(()=>new URLSearchParams(location.search).get('workflow')||sessionStorage.getItem('workflow:'+portal.id)||''),[detail,setDetail]=useState(null);
-  const [create,setCreate]=useState(null),[approval,setApproval]=useState(null),[editor,setEditor]=useState(null),[mail,setMail]=useState(null),[incoming,setIncoming]=useState(null);
-  const [suggestions,setSuggestions]=useState(null),[planning,setPlanning]=useState(null);
-  const generation=useRef(0);
+function useWorkflowPoll(path,apiRequest){
+  const [state,setState]=useState(null);
+  const refresh=useRef(null);
+  const reload=useCallback(async()=>refresh.current?.()||null,[]);
   useEffect(()=>{
-    if(!selected)return;
+    if(!path)return;
+    let active=true,timer,request;
+    async function load(){
+      clearTimeout(timer);
+      request?.abort();
+      const controller=new AbortController();
+      request=controller;
+      try{
+        const value=await apiRequest(path,{signal:controller.signal});
+        if(!active||controller.signal.aborted)return null;
+        setState({path,value,error:''});
+        return value;
+      }catch(failure){
+        if(!active||controller.signal.aborted)return null;
+        setState(previous=>({path,value:previous?.path===path&&![401,403,404].includes(failure.status)?previous.value:null,error:failure.message}));
+        throw failure;
+      }finally{
+        if(active&&!controller.signal.aborted)timer=setTimeout(poll,5000);
+      }
+    }
+    function poll(){load().catch(()=>{});}
+    refresh.current=load;
+    poll();
+    return ()=>{active=false;clearTimeout(timer);request?.abort();refresh.current=null;};
+  },[path,apiRequest]);
+  return {
+    value:state?.path===path?state.value:null,
+    error:state?.path===path?state.error:'',
+    reload,
+  };
+}
+
+export default function ContentWorkflow(props){
+  return <PortalContentWorkflow key={props.portal.id} {...props}/>;
+}
+
+function PortalContentWorkflow({portal,cards=[],onOpenCard,apiRequest,onExportReport,onNotice,mode='periods'}){
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [selected,setSelected]=useState(()=>{
+    const params=new URLSearchParams(location.search);
+    const linkedTask=params.get('portal')===String(portal.id)?params.get('workflow'):'';
+    return linkedTask||sessionStorage.getItem('workflow:'+portal.id)||'';
+  });
+  const [create,setCreate]=useState(null),[approval,setApproval]=useState(null),[editor,setEditor]=useState(null),[mail,setMail]=useState(null),[incoming,setIncoming]=useState(null);
+  const [suggestions,setSuggestions]=useState(null),[planning,setPlanning]=useState(null),[assignment,setAssignment]=useState(null);
+  const base=endpoint+'?portal_id='+encodeURIComponent(portal.id);
+  const {value:data,error:listError,reload:reloadList}=useWorkflowPoll(base,apiRequest);
+  const {value:detail,error:detailError,reload:reloadDetail}=useWorkflowPoll(selected?base+'&batch_id='+encodeURIComponent(selected):null,apiRequest);
+  const selectedBatch=data?.batches.find(batch=>batch.id===selected);
+  const hasSelectedBatch=Boolean(selectedBatch);
+  useEffect(()=>{
+    if(!hasSelectedBatch)return;
     sessionStorage.setItem('workflow:'+portal.id,selected);
     const url = new URL(location.href);
-    if(url.searchParams.has('workflow')&&url.searchParams.get('workflow')!==selected){
-      url.searchParams.set('workflow',selected);
-      window.history.replaceState(window.history.state,'',url);
-    }
-  },[portal.id,selected]);
-  const base=endpoint+'?portal_id='+encodeURIComponent(portal.id);
-  useEffect(()=>{const open=event=>{if(String(event.detail.portalId)===String(portal.id)){setDetail(null);setSelected(event.detail.batchId)}};window.addEventListener('opticards-open-workflow',open);return()=>window.removeEventListener('opticards-open-workflow',open)},[portal.id]);
+    url.searchParams.set('portal',portal.id);
+    url.searchParams.set('tab',mode==='periods'?'work-periods':'tasks');
+    url.searchParams.set('workflow',selected);
+    if(url.href!==location.href)window.history.replaceState(window.history.state,'',url);
+  },[portal.id,mode,selected,hasSelectedBatch]);
+  useEffect(()=>{
+    const open=event=>{
+      if(String(event.detail.portalId)===String(portal.id)){
+        setError('');
+        setSelected(event.detail.batchId);
+        reloadList().catch(()=>{});
+      }
+    };
+    window.addEventListener('opticards-open-workflow',open);
+    return()=>window.removeEventListener('opticards-open-workflow',open);
+  },[portal.id,reloadList]);
   const download=file=>{location.assign(endpoint+'/file?portal_id='+encodeURIComponent(portal.id)+'&id='+encodeURIComponent(file))};
   async function reload(){
-    const next=await apiRequest(base);setData(next);
-    if(!selected)return null;
-    const {batch}=await apiRequest(base+'&batch_id='+encodeURIComponent(selected));
-    setDetail(batch);
-    return batch;
+    const [,next]=await Promise.all([reloadList(),reloadDetail()]);
+    return next?.batch||null;
   }
-  useEffect(()=>{
-    const current=++generation.current;let timer,stopped=false;
-    setData(null);setDetail(null);setError('');
-    const poll=async()=>{try{const next=await apiRequest(base);if(!stopped&&current===generation.current)setData(next);
-      if(selected){const value=await apiRequest(base+'&batch_id='+encodeURIComponent(selected));if(!stopped&&current===generation.current)setDetail(value.batch)}
-    }catch(e){if(!stopped)setError(e.message)}if(!stopped)timer=setTimeout(poll,5000)};
-    poll();return()=>{stopped=true;clearTimeout(timer);generation.current++};
-  },[portal.id,selected]);
   async function act(action,payload={},afterReload){
     setBusy(true);setError('');
     try{
@@ -95,11 +145,13 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
     finally{setBusy(false)}
   }
   const safe=(action,payload)=>act(action,payload).catch(()=>null);
-  if(!data)return <section className="workspace-strip"><h2>План, задачи и согласование</h2><p>Загружаем рабочий процесс…</p><ErrorNote error={error}/></section>;
+  if(!data)return <section className="workspace-strip"><h2>План, задачи и согласование</h2><p>Загружаем рабочий процесс…</p><ErrorNote error={error||listError}/></section>;
   const plans=data.plans,batches=visibleWorkflowBatches(data.batches,mode),byId=new Map(data.batches.map(b=>[b.id,b]));
-  const selectedBatch=byId.get(selected);
-  const current=detail?.id===selected&&selectedBatch?detail:null;
+  const current=detail?.batch?.id===selected&&selectedBatch?detail.batch:null;
+  const shownTask=current||selectedBatch;
   const canWork=current && (data.canManage||current.assignee===data.login) && current.status!=='archived';
+  const canReassign=data.canManage&&current&&!['approved','cancelled','archived'].includes(current.status);
+  const assignmentPeople=data.people.filter(person=>person.canExecute&&person.login!==assignment?.previousAssignee);
   const semanticProgress=current?.kind==='semantic'?workflowSemanticProgress(current.cards):null;
   const opensContentInCard=portal.marketplace==='Ozon'&&current?.kind==='content';
   const canReviewContent=canWork&&current.kind==='content'&&!['approved','cancelled'].includes(current.status);
@@ -111,7 +163,22 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
     &&!current.semanticSourceLocked&&!['generating','approved','cancelled'].includes(current.status)
     &&current.cards.some(c=>['queued','failed','empty'].includes(c.state));
   const savedSemanticComplete=parentSemantic?.cards.length>0&&parentSemantic.cards.every(c=>c.hasSemanticFinal);
-  const choose=batch=>{setDetail(null);setSelected(batch.id)};
+  function choose(batch){
+    if(batch.id===selected)return;
+    setError('');
+    setSelected(batch.id);
+  }
+  async function saveAssignment(event){
+    event.preventDefault();
+    if(busy||!assignment.assignee)return;
+    const {batchId,generation,previousAssignee,assignee}=assignment;
+    try{
+      await act('reassign_task',{batchId,generation,previousAssignee,assignee});
+      setAssignment(null);
+    }catch(failure){
+      setAssignment(draft=>draft?{...draft,conflictDay:failure.payload?.day||''}:null);
+    }
+  }
   function openContentReview(batch,card){
     if(opensContentInCard){
       openWorkflowCard(card,batch.cards);
@@ -169,7 +236,7 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
       <div className="task-batch-actions"><button className="btn" onClick={()=>location.assign('/?screen=calendar')}>Календарь нагрузки</button>
       {data.canManage&&mode==='periods'?<button className="btn primary" onClick={()=>setCreate({kind:'plan'})}>Создать период и план</button>:null}
       </div></div>
-    <ErrorNote error={error}/>
+    <ErrorNote error={error||listError}/>
     {mode==='periods'&&plans.length?<div className="cw-plans">{plans.map(plan=><article className="cw-plan" key={plan.id}>
       <div className="strip-head"><div><h3>{plan.title}</h3><p>{plan.start} — {plan.end} · {plan.cardKeys.length} карточек · версия {plan.version}</p></div><Status value={plan.status} label={plan.status==='approved'?'Клиент согласовал план':'План ждёт подтверждения'}/></div>
       <p>{plan.tasks.map(t=>t.label).join(' · ')}</p><div className="task-batch-actions">
@@ -181,18 +248,23 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
         {plan.approval?.proof?<a className="btn mini" href={endpoint+'/proof?portal_id='+portal.id+'&periodId='+plan.id}>Подтверждение клиента</a>:null}
         {data.canManage?<button className="btn mini" disabled={busy} onClick={()=>act('export_plan',{periodId:plan.id}).then(r=>act('mail_draft',{fileId:r.fileId})).then(value=>setMail({...value,requestId:id()})).catch(()=>{})}>Письмо с планом</button>:null}
       </div>{plan.versions?.length>1?<details><summary>Предыдущие версии плана</summary>{plan.versions.filter(v=>v.version!==plan.version).map(v=><p key={v.version}>Версия {v.version} {v.pdfId?<button className="btn mini" onClick={()=>download(v.pdfId)}>PDF</button>:null} {v.proof?<a className="btn mini" href={endpoint+'/proof?portal_id='+portal.id+'&periodId='+plan.id+'&version='+v.version}>Подтверждение</a>:null}</p>)}</details>:null}<p className="status-note">Подбор СЯ начинается при создании периода. Автоматическая работа модели не занимает 8 часов специалиста.</p>
-      <div className="cw-plan-task-list">{batches.filter(b=>b.periodId===plan.id&&b.planVersion===plan.version).map(b=><div className="cw-plan-task-row" key={b.id}><div><button className="btn" onClick={()=>choose(b)}>{b.title} · {labels[b.status]||b.status}</button><p>{[...b.schedule.map(s=>s.day+' · '+s.minutes+' мин'),...(b.plannedDays||[]).map(s=>s.day+' · нужно оценить')].join('; ')||'День выполнения пока не назначен'}</p></div>{data.canManage&&!['approved','cancelled','archived'].includes(b.status)?<button className="btn mini primary" onClick={()=>setPlanning({task:{...b,portalId:portal.id,project:portal.name,marketplace:portal.marketplace,periodStart:plan.start,periodEnd:plan.end},day:today()<plan.start?plan.start:today()>plan.end?plan.end:today()})}>Назначить день</button>:null}{data.canManage?(b.plannedDays||[]).map(slot=><button className="btn mini" key={slot.id} onClick={()=>setPlanning({task:{...b,portalId:portal.id,project:portal.name,marketplace:portal.marketplace,periodStart:plan.start,periodEnd:plan.end},day:slot.day,slot:{...slot,plannedOnly:true}})}>Перенести {slot.day}</button>):null}</div>)}</div>
+      <div className="cw-plan-task-list">{batches.filter(b=>b.periodId===plan.id&&b.planVersion===plan.version).map(b=><div className="cw-plan-task-row" key={b.id}><div><button className="btn" onClick={()=>choose(b)}>{workflowTaskTitle(b)} · {labels[b.status]||b.status}</button><p>{[...b.schedule.map(s=>s.day+' · '+s.minutes+' мин'),...(b.plannedDays||[]).map(s=>s.day+' · нужно оценить')].join('; ')||'День выполнения пока не назначен'}</p></div>{data.canManage&&!['approved','cancelled','archived'].includes(b.status)?<button className="btn mini primary" onClick={()=>setPlanning({task:{...b,title:workflowTaskTitle(b),portalId:portal.id,project:portal.name,marketplace:portal.marketplace,periodStart:plan.start,periodEnd:plan.end},day:today()<plan.start?plan.start:today()>plan.end?plan.end:today()})}>Назначить день</button>:null}{data.canManage?(b.plannedDays||[]).map(slot=><button className="btn mini" key={slot.id} onClick={()=>setPlanning({task:{...b,title:workflowTaskTitle(b),portalId:portal.id,project:portal.name,marketplace:portal.marketplace,periodStart:plan.start,periodEnd:plan.end},day:slot.day,slot:{...slot,plannedOnly:true}})}>Перенести {slot.day}</button>):null}</div>)}</div>
     </article>)}</div>:null}
-    <div className="cw-task-grid">{batches.filter(b=>b.status!=='archived'&&(mode!=='periods'||!b.periodId)).map(b=><button key={b.id} className={'cw-task '+(selected===b.id?'selected':'')} onClick={()=>choose(b)}>
-      <strong>{b.title}</strong><span>{b.cards.length} карточек · {data.people.find(p=>p.login===b.assignee)?.name||b.assignee}</span>
+    <div className="cw-task-grid">{batches.filter(b=>b.status!=='archived'&&(mode!=='periods'||!b.periodId)).map(b=><button key={b.id} className={'cw-task '+(selected===b.id?'selected':'')} aria-pressed={selected===b.id} onClick={()=>choose(b)}>
+      <strong>{workflowTaskTitle(b)}</strong><span>{b.cards.length} карточек · {data.people.find(p=>p.login===b.assignee)?.name||b.assignee}</span>
       {b.kind==='semantic'?<small>С итоговым СЯ: {b.cards.filter(card=>card.hasSemanticFinal).length} из {b.cards.length}</small>:null}
       <Status value={b.status}/><small>{workflowCalendarLabel(b)}</small><small>{b.schedule.length?b.schedule.reduce((n,r)=>n+r.minutes,0)+' мин запланировано':'Нужно оценить длительность'}</small>
     </button>)}</div>
     {!batches.length?<p className="cw-empty">{mode==='tasks'&&plans.length?'Запланированные работы остаются в периоде. Здесь они появятся после запуска работы.':'Создайте период с выбранными карточками или выберите товары → «Взять в работу». Задачу можно создать без добавления в план работ.'}</p>:null}
-    {current?<article className="cw-detail"><div className="strip-head"><div><h2>{current.title}</h2><p>{current.cards.length} карточек · исполнитель {current.assignee}</p></div><Status value={current.status}/></div>
-      <p className="status-note cw-calendar-state">{workflowCalendarLabel(current)}</p>
+    {shownTask?<article className="cw-detail" aria-busy={!current&&!detailError?true:undefined}>
+      <div className="strip-head"><div><h2>{workflowTaskTitle(shownTask)}</h2><p>{shownTask.cards.length} карточек · исполнитель {data.people.find(person=>person.login===shownTask.assignee)?.name||shownTask.assignee}</p></div><Status value={shownTask.status}/></div>
+      <p className="status-note cw-calendar-state">{workflowCalendarLabel(shownTask)}</p>
+      <ErrorNote error={detailError}/>
+      {current?<>
       {current.kind==='content'&&current.parentId?<p className="status-note">СЯ: {parentSemantic?.title||current.parentId}. {current.usesInternalSemantic?'Используется сохранённое итоговое СЯ. Согласование СЯ доступно в исходной задаче.':'Обычный запуск использует согласованный файл СЯ.'}</p>:null}
       <div className="task-batch-actions">
+        {canReassign?<button className="btn" disabled={busy||['collecting','generating'].includes(current.status)}
+          onClick={()=>{setError('');setAssignment({batchId:current.id,generation:current.generation,previousAssignee:current.assignee,assignee:''})}}>Сменить исполнителя</button>:null}
         {semanticProgress?.pending.length?<button className="btn primary" onClick={()=>openWorkflowCard(semanticProgress.pending[0],semanticProgress.pending)}>Проверять карточки по порядку</button>:null}
         {firstContentCard?<button className="btn primary" disabled={busy} onClick={()=>openContentReview(current,firstContentCard)}>Проверять контент по порядку</button>:null}
         {canWork&&!['approved','cancelled'].includes(current.status)?<>
@@ -202,7 +274,7 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
         {canWork&&current.kind!=='work'?<button className="btn" disabled={busy||current.cards.some(c=>!c.reviewed)||current.status==='approved'} onClick={()=>safe('export_files',{batchId:current.id})}>Подготовить файл и передать аккаунту</button>:null}
         {canStartFromSavedSemantic?<button className="btn" disabled={busy||!savedSemanticComplete}
           onClick={()=>safe('start',{batchId:current.id,useSavedSemantic:true})}>Начать по итоговому СЯ без согласования</button>:null}
-        {contentTasks.map(task=><button className="btn" key={task.id} onClick={()=>choose(task)}>Открыть: {task.title}</button>)}
+        {contentTasks.map(task=><button className="btn" key={task.id} onClick={()=>choose(task)}>Открыть: {workflowTaskTitle(task)}</button>)}
         {current.kind==='semantic'&&canWork&&current.status!=='cancelled'?<button className="btn" onClick={()=>setCreate({kind:'content',parentId:current.id,assignee:current.assignee})}>{contentTasks.length?'Создать ещё задачу на контент':'Создать задачу на контент'}</button>:null}
         {canWork&&current.kind==='content'&&current.cards.some(c=>c.result)&&!['generating','awaiting_semantic'].includes(current.status)?<button className="btn" disabled={busy} onClick={()=>safe('regenerate',{batchId:current.id})}>Переоптимизировать набор · новая версия</button>:null}
         {canWork&&current.kind==='work'&&current.status!=='approved'?<button className="btn" disabled={busy} onClick={()=>safe('start',{batchId:current.id,complete:true})}>Работа выполнена</button>:null}
@@ -222,8 +294,9 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
         {semanticProgress.pending.map(card=>renderCard(card,semanticProgress.pending))}
       </div>:<div className="cw-card-list">{current.cards.map(card=>renderCard(card))}</div>}
       {current.files.map(fileButtons)}
-    </article>:selectedBatch?<p>Загружаем задачу…</p>:null}
-    {batches.some(b=>b.status==='archived')?<details><summary>Задачи прежних версий плана</summary>{batches.filter(b=>b.status==='archived').map(b=><button className="btn mini" key={b.id} onClick={()=>choose(b)}>{b.title} · план v{b.planVersion}</button>)}</details>:null}
+      </>:!detailError?<p className="status-note" role="status">Загружаем задачу…</p>:null}
+    </article>:<ErrorNote error={detailError}/>}
+    {batches.some(b=>b.status==='archived')?<details><summary>Задачи прежних версий плана</summary>{batches.filter(b=>b.status==='archived').map(b=><button className="btn mini" key={b.id} onClick={()=>choose(b)}>{workflowTaskTitle(b)} · план v{b.planVersion}</button>)}</details>:null}
     {data.deliveries?.length?<details className="cw-deliveries"><summary>История уведомлений и писем</summary>{data.deliveries.map(d=><article key={d.id}>
       <strong>{d.kind==='bitrix'?'Внутреннее уведомление Б24':'Письмо клиенту'} · {d.kind==='bitrix'&&d.status==='sent'?'Передано в Б24':labels[d.status]||d.status}</strong>
       <p>{workflowDeliveryText(d)}</p>
@@ -231,9 +304,20 @@ export default function ContentWorkflow({portal,cards=[],onOpenCard,apiRequest,o
       <p><time>{new Date((d.status==='sent'?d.updated_at:d.created_at).replace(' ','T')+'Z').toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</time>{d.generation?' · Версия результата '+d.generation:''}{d.previousGeneration?' · Предыдущая версия результата':''}</p>
       {d.batchTitle?<p>Задача: {d.batchTitle}</p>:null}<ErrorNote error={d.error}/>
     </article>)}</details>:null}
-    {data.events.length?<details className="cw-events"><summary>История: файлы, передачи и согласование</summary>{data.events.map(e=><p key={e.id}><time>{new Date(e.created_at.replace(' ','T')+'Z').toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</time> · {e.actor||'Сервис'} · {eventLabel(e.action)} {e.details.name||e.details.version&&'· версия '+e.details.version||''}</p>)}</details>:null}
+    {data.events.length?<details className="cw-events"><summary>История: файлы, передачи и согласование</summary>{data.events.map(e=><p key={e.id}><time>{new Date(e.created_at.replace(' ','T')+'Z').toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</time> · {e.actor||'Сервис'} · {eventLabel(e.action)} {e.action==='task_reassigned'?e.details.previousAssignee+' → '+e.details.assignee:e.details.name||e.details.version&&'· версия '+e.details.version||''}</p>)}</details>:null}
     {create?<CreateWorkflow portal={portal} error={error} data={data} cards={cards} initial={create} busy={busy} onClose={()=>setCreate(null)} onSubmit={async (payload,notice)=>{try{const r=await act(create.kind==='plan'?(create.plan?'revise_plan':'create_plan'):create.kind==='content'?'content_task':'standalone',payload);setCreate(null);if(notice)onNotice?.(notice);if(create.kind==='plan'&&r.periodId){setSelected('');return}if(r.batchId)setSelected(r.batchId)}catch{}}}/>:null}
     {planning?<DayDialog value={planning} apiRequest={apiRequest} onClose={()=>setPlanning(null)} onSaved={()=>{setPlanning(null);reload().catch(e=>setError(e.message))}}/>:null}
+    {assignment?<Modal title="Сменить исполнителя" onClose={()=>{if(!busy)setAssignment(null)}}><form onSubmit={saveAssignment}>
+      <p className="status-note">Новый исполнитель получит задачу с результатами и запланированными днями.</p>
+      {assignmentPeople.length?<label className="field-label">Новый исполнитель<select required value={assignment.assignee}
+        onChange={event=>{setError('');setAssignment({...assignment,assignee:event.target.value,conflictDay:''})}}>
+        <option value="">Выберите исполнителя</option>
+        {assignmentPeople.map(person=><option key={person.login} value={person.login}>{person.name}</option>)}
+      </select></label>:<p className="status-note">Дайте другому специалисту доступ к кабинету в настройках команды.</p>}
+      {assignment.conflictDay?<p className="status-note">Конфликт на {assignment.conflictDay}</p>:null}
+      <ErrorNote error={error}/>
+      <button className="btn primary" disabled={busy||!assignment.assignee}>Передать задачу</button>
+    </form></Modal>:null}
     {approval?<Modal title={'Клиент согласовал план · версия '+approval.plan.version} onClose={()=>setApproval(null)}><form onSubmit={async e=>{e.preventDefault();try{await act('approve_plan',{periodId:approval.plan.id,version:approval.plan.version,day:approval.day,proof:approval.proof,comment:approval.comment});setApproval(null)}catch{}}}>
       <label className="field-label">Дата согласования<input type="date" required value={approval.day} onChange={e=>setApproval({...approval,day:e.target.value})}/></label>
       <label className="field-label">Подтверждение клиента · до 2 МБ<input type="file" required onChange={async e=>{try{if(e.target.files[0])setApproval({...approval,proof:await attachment(e.target.files[0])})}catch(e){setError(e.message)}}}/></label>
@@ -267,11 +351,12 @@ function CreateWorkflow({portal,data,cards,initial,error,busy,onClose,onSubmit})
   const unresolved=initial.kind!=='content'&&matching.cardKeys.some(key=>!form.cardKeys.includes(key));
   const selection={requestedCount:matching.tokens.length,missingIds:matching.missing,ambiguousIds:matching.ambiguous};
   const selectionIssues=cardSelectionIssues(selection);
+  const defaultTitle=initial.kind==='content'?workflowContentTaskTitle(form.fields):'';
   function submit(event) {
     event.preventDefault();
     if (unresolved) return;
     const notice=selectionIssues?cardSelectionSummary('Из списка добавлено',matching.cardKeys.length,selection):'';
-    onSubmit({...form,tasks:form.tasks.map(key=>({key,description:form.taskDescriptions[key]||data.taskDescriptions?.[key]||''}))},notice);
+    onSubmit({...form,title:form.title.trim()||defaultTitle,tasks:form.tasks.map(key=>({key,description:form.taskDescriptions[key]||data.taskDescriptions?.[key]||''}))},notice);
   }
   const set=(key,value)=>setForm(f=>({...f,[key]:value}));
   const toggle=(key,value)=>{
@@ -280,7 +365,7 @@ function CreateWorkflow({portal,data,cards,initial,error,busy,onClose,onSubmit})
     set(key,next);
   };
   return <Modal title={initial.kind==='plan'?(initial.plan?'Новая версия плана':'Новый период и план'):initial.kind==='content'?'Контент по этому набору СЯ':'Набор СЯ без периода'} onClose={onClose}><form onSubmit={submit}>
-    <label className="field-label">Название<input value={form.title} onChange={e=>set('title',e.target.value)} placeholder="Работы на отчётный период"/></label>
+    <label className="field-label">Название<input value={form.title} onChange={e=>set('title',e.target.value)} placeholder={defaultTitle||'Работы на отчётный период'}/></label>
     <label className="field-label">Исполнитель<select required value={form.assignee} onChange={e=>set('assignee',e.target.value)}>{data.people.filter(p=>p.canExecute&&(initial.kind!=='content'||data.canManage||p.login===data.login)).map(p=><option key={p.login} value={p.login}>{p.name}</option>)}</select></label>
     {initial.kind==='plan'?<><label className="field-label">Название клиента в PDF<input value={form.customerTitle} onChange={e=>set('customerTitle',e.target.value)} placeholder="Организация или имя клиента" maxLength="180"/></label><div className="form-two"><label className="field-label">Начало<input type="date" required value={form.start} onChange={e=>set('start',e.target.value)}/></label><label className="field-label">Окончание<input type="date" required value={form.end} min={form.start} onChange={e=>set('end',e.target.value)}/></label></div>
       <fieldset><legend>Контакты клиента</legend>{[['name','Контактное лицо'],['email','Email'],['phone','Телефон']].map(([key,label])=><label className="field-label" key={key}>{label}<input required type={key==='email'?'email':'text'} value={form.contact?.[key]||''} onChange={e=>set('contact',{...form.contact,[key]:e.target.value})}/></label>)}</fieldset>
@@ -314,7 +399,7 @@ function ScheduleForm({batch,busy,onRemove}){
   </details>;
 }
 
-const eventLabel=action=>({task_day_assigned:'Аккаунт назначил день задачи',task_day_removed:'Назначение дня снято',content_regenerated:'Создана новая версия контента',content_started_from_saved_semantic:'Контент запущен по сохранённому СЯ до согласования',plan_revised:'План изменён, требуется новое подтверждение',plan_created:'План создан',plan_approved:'Клиент согласовал план',plan_pdf_created:'PDF плана подготовлен',task_created:'Задача создана',task_started:'Задача запущена',task_cancelled:'Задача отменена',task_scheduled:'Назначено время',schedule_removed:'Время освобождено',card_reviewed:'Карточка проверена',file_created:'Файл подготовлен',file_approved:'Клиент принял файл',file_returned:'Применены клиентские правки',account_downloaded:'Аккаунт забрал файл',file_downloaded:'Файл скачан',mail_queued:'Письмо поставлено в очередь',crm_deal_linked:'Кабинет связан со сделкой Б24',crm_deal_unlinked:'Привязка сделки снята',crm_mail_sent:'Письмо передано в Б24',mail_sent:'Письмо принято почтовым сервером',bitrix_sent:'Уведомление Б24 доставлено'})[action]||action;
+const eventLabel=action=>({task_day_assigned:'Аккаунт назначил день задачи',task_day_removed:'Назначение дня снято',content_regenerated:'Создана новая версия контента',content_started_from_saved_semantic:'Контент запущен по сохранённому СЯ до согласования',plan_revised:'План изменён, требуется новое подтверждение',plan_created:'План создан',plan_approved:'Клиент согласовал план',plan_pdf_created:'PDF плана подготовлен',task_created:'Задача создана',task_started:'Задача запущена',task_cancelled:'Задача отменена',task_scheduled:'Назначено время',task_reassigned:'Сменился исполнитель',schedule_removed:'Время освобождено',card_reviewed:'Карточка проверена',file_created:'Файл подготовлен',file_approved:'Клиент принял файл',file_returned:'Применены клиентские правки',account_downloaded:'Аккаунт забрал файл',file_downloaded:'Файл скачан',mail_queued:'Письмо поставлено в очередь',crm_deal_linked:'Кабинет связан со сделкой Б24',crm_deal_unlinked:'Привязка сделки снята',crm_mail_sent:'Письмо передано в Б24',mail_sent:'Письмо принято почтовым сервером',bitrix_sent:'Уведомление Б24 доставлено'})[action]||action;
 
 export function ContentWorkflowSettings({apiRequest}){
   const [data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);

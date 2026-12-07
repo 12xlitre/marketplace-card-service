@@ -1,3 +1,20 @@
+const contentFieldTitles = {title:'заголовки', description:'описания', characteristics:'характеристики'};
+
+export function workflowContentTaskTitle(fields) {
+  const labels = Object.entries(contentFieldTitles)
+    .filter(([field]) => fields?.includes(field))
+    .map(([,label]) => label);
+  if (!labels.length || labels.length === Object.keys(contentFieldTitles).length) return 'Контент по СЯ';
+  const scope = labels.join(' и ');
+  return scope[0].toUpperCase()+scope.slice(1)+' по СЯ';
+}
+
+export function workflowTaskTitle(batch) {
+  const title = batch.title?.trim();
+  return batch.kind === 'content' && (!title || title === 'Контент по СЯ')
+    ? workflowContentTaskTitle(batch.fields) : batch.title;
+}
+
 export function workflowCalendarLabel(batch) {
   const dates = [...new Set([...(batch.schedule || []), ...(batch.plannedDays || [])].map(slot => slot.day))].sort();
   return dates.length ? `Назначено: ${dates.join(', ')}` : 'День выполнения не назначен';
@@ -21,7 +38,7 @@ export function workflowSemanticProgress(cards) {
 export function workflowCardRun(batch, cardKey, cards = batch.cards) {
   if (!['semantic','content'].includes(batch.kind) || !cards?.length) return null;
   return {
-    title: batch.title, workType: batch.kind, workTypeLabel: batch.kind === 'semantic' ? 'Проверка СЯ' : 'Проверка контента',
+    title: workflowTaskTitle(batch), workType: batch.kind, workTypeLabel: batch.kind === 'semantic' ? 'Проверка СЯ' : 'Проверка контента',
     workflowBatchId: batch.id, total: cards.length,
     currentIndex: Math.max(0, cards.findIndex(card => card.cardKey === cardKey)),
     items: cards.map(card => ({cardKey: card.cardKey, title: card.title, status: card.state})),

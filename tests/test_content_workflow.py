@@ -98,6 +98,127 @@ class ContentWorkflowTest(unittest.TestCase):
         self.assertNotIn('dataUrl',public['approval']['proof'])
         with self.assertRaises(PermissionError):server.workflow_list(self.portal,self.users['other'])
 
+    def test_reassigns_one_task_with_calendar_and_frozen_content_in_both_marketplaces(self):
+        second_card = {**CARD, 'nmID': '1002', 'sku': '1002', 'cardKey': '1002'}
+        with server.connect_db() as db:
+            db.execute("UPDATE users SET user_role='tech',access_level='overview' WHERE login='lead'")
+            replacement = dict(db.execute("SELECT * FROM users WHERE login='lead'").fetchone())
+            db.execute("INSERT INTO portal_members(portal_id,user_login,project_role) VALUES(?,'lead','lead')", (self.ozon,))
+            db.execute('UPDATE portals SET cards_snapshot_json=?', (json.dumps([CARD, second_card]),))
+
+        markets = ((self.portal, 'account', '2026-11-09', '2026-11-10'),
+                   (self.ozon, 'admin', '2026-11-11', '2026-11-12'))
+        for portal, actor, scheduled, pending in markets:
+            with self.subTest(portal=portal, actor=actor):
+                self.plan(portal, cardKeys=['1002', '1001'])
+                batch = self.batch('content', portal)
+                batch_id = batch['id']
+                server.workflow_schedule_task(portal, {
+                    'batchId': batch_id, 'day': scheduled, 'minutes': 75, 'startTime': '10:00',
+                }, self.users['tech'])
+                server.workflow_calendar_assign_day(portal, {'taskId': batch_id, 'day': pending}, self.users['account'])
+                with server.connect_db() as db:
+                    db.execute("UPDATE workflow_batches SET status='review' WHERE id=?", (batch_id,))
+                    db.execute("UPDATE workflow_cards SET state='generated',result_json=? WHERE batch_id=?",
+                               (json.dumps({'description': 'Готовое описание'}), batch_id))
+                    db.execute('INSERT INTO workflow_content_semantics VALUES(?,?,?)', (batch_id, '1001', json.dumps([SELECTED, [], []])))
+                    cards_before = db.execute('SELECT * FROM workflow_cards WHERE batch_id=? ORDER BY position', (batch_id,)).fetchall()
+                    semantics_before = db.execute('SELECT * FROM workflow_content_semantics WHERE batch_id=?', (batch_id,)).fetchall()
+
+                payload = {'batchId': batch_id, 'assignee': 'lead', 'generation': batch['generation'], 'previousAssignee': 'tech'}
+                expected = {'reassigned': True, 'assignee': 'lead'}
+                self.assertEqual(server.workflow_reassign_task(portal, payload, self.users[actor]), expected)
+                self.assertEqual(server.workflow_reassign_task(portal, payload, self.users[actor]), expected)
+                with self.assertRaises(PermissionError):
+                    server.workflow_list(portal, self.users['tech'], batch_id)
+                detail = server.workflow_list(portal, replacement, batch_id)['batch']
+                self.assertEqual((detail['assignee'], detail['generation'], detail['status']), ('lead', batch['generation'], 'review'))
+                self.assertEqual([row['cardKey'] for row in detail['cards']], ['1002', '1001'])
+                self.assertEqual([(row['assignee'], row['day'], row['minutes']) for row in detail['schedule']], [('lead', scheduled, 75)])
+                self.assertEqual([(row['assignee'], row['day']) for row in detail['plannedDays']], [('lead', pending)])
+                self.assertEqual(self.batch('semantic', portal)['assignee'], 'tech')
+                self.assertEqual(self.list(portal)['plans'][0]['assignee'], 'tech')
+                with server.connect_db() as db:
+                    self.assertEqual(cards_before, db.execute('SELECT * FROM workflow_cards WHERE batch_id=? ORDER BY position', (batch_id,)).fetchall())
+                    self.assertEqual(semantics_before, db.execute('SELECT * FROM workflow_content_semantics WHERE batch_id=?', (batch_id,)).fetchall())
+                    event, = db.execute("SELECT actor,details_json FROM workflow_events WHERE batch_id=? AND action='task_reassigned'", (batch_id,)).fetchall()
+                    self.assertEqual((event['actor'], json.loads(event['details_json'])), (actor, {'assignee': 'lead', 'previousAssignee': 'tech'}))
+                    self.assertEqual(server.workflow_calendar_load(db, 'tech', scheduled), 0)
+                    self.assertEqual(server.workflow_calendar_load(db, 'lead', scheduled), 75)
+
+    def test_reassign_rechecks_scope_and_keeps_old_assignment_on_calendar_conflict(self):
+        self.plan()
+        self.plan(self.ozon, assignee='admin')
+        batch, busy = self.batch('content'), self.batch('content', self.ozon)
+        payload = {'batchId': batch['id'], 'assignee': 'admin', 'generation': batch['generation'], 'previousAssignee': 'tech'}
+        for actor in ('tech', 'lead', 'other'):
+            with self.subTest(actor=actor), self.assertRaises(PermissionError):
+                server.workflow_reassign_task(self.portal, payload, self.users[actor])
+        with self.assertRaisesRegex(ValueError, 'workflow_task_not_found'):
+            server.workflow_reassign_task(self.ozon, payload, self.users['admin'])
+        with self.assertRaisesRegex(ValueError, 'workflow_assignee_required'):
+            server.workflow_reassign_task(self.portal, {**payload, 'assignee': 'other'}, self.users['account'])
+        with self.assertRaisesRegex(ValueError, 'workflow_version_conflict'):
+            server.workflow_reassign_task(self.portal, {**payload, 'previousAssignee': 'lead'}, self.users['account'])
+        with self.assertRaisesRegex(ValueError, 'workflow_version_conflict'):
+            server.workflow_reassign_task(self.portal, {**payload, 'generation': 2}, self.users['account'])
+
+        day = '2026-11-09'
+        server.workflow_schedule_task(self.portal, {'batchId': batch['id'], 'day': day, 'minutes': 60, 'startTime': '10:00'}, self.users['tech'])
+        server.workflow_schedule_task(self.ozon, {'batchId': busy['id'], 'day': day, 'minutes': 60, 'startTime': '10:30'}, self.users['admin'])
+        with self.assertRaisesRegex(ValueError, 'workflow_reassign_calendar_conflict') as failure:
+            server.workflow_reassign_task(self.portal, payload, self.users['account'])
+        self.assertEqual(failure.exception.status, 409)
+        self.assertEqual(failure.exception.details, {'day': day, 'reason': 'workflow_time_overlap'})
+        detail = server.workflow_list(self.portal, self.users['tech'], batch['id'])['batch']
+        self.assertEqual((detail['assignee'], detail['schedule'][0]['assignee']), ('tech', 'tech'))
+        with server.connect_db() as db:
+            self.assertIsNone(db.execute("SELECT id FROM workflow_events WHERE action='task_reassigned'").fetchone())
+
+    def test_reassign_preserves_active_semantic_job_scope(self):
+        self.plan()
+        batch = self.batch()
+        payload = {'batchId': batch['id'], 'assignee': 'admin'}
+        with self.assertRaisesRegex(ValueError, 'workflow_reassign_busy'):
+            server.workflow_reassign_task(self.portal, payload, self.users['account'])
+        job = server.semantic_create_job(self.portal, CARD, '', self.users['account'], workflow_batch=batch['id'])
+        with server.connect_db() as db:
+            db.execute("UPDATE workflow_batches SET status='partial' WHERE id=?", (batch['id'],))
+        with self.assertRaisesRegex(ValueError, 'workflow_reassign_busy'):
+            server.workflow_reassign_task(self.portal, payload, self.users['account'])
+        with server.connect_db() as db:
+            db.execute("UPDATE semantic_jobs SET status='failed' WHERE id=?", (job['jobId'],))
+            db.execute("UPDATE workflow_cards SET state='failed' WHERE batch_id=?", (batch['id'],))
+        server.workflow_reassign_task(self.portal, payload, self.users['account'])
+        detail = server.workflow_list(self.portal, self.users['admin'], batch['id'])['batch']
+        self.assertEqual(detail['cards'][0]['job']['status'], 'failed')
+        with server.connect_db() as db:
+            self.assertEqual(db.execute('SELECT user_login FROM semantic_jobs WHERE id=?', (job['jobId'],)).fetchone()[0], 'account')
+
+    def test_workflow_locator_returns_only_authorized_portal_and_hides_unknown_tasks(self):
+        self.plan()
+        batch = self.batch()
+        path = '/api/content-workflow/locate'
+        handler = object.__new__(server.OpticardsHandler)
+        handler.path = path + '?batch_id=' + batch['id']
+        with patch.object(handler, 'send_json') as send:
+            with patch.object(handler, 'current_user', return_value=None):
+                self.assertTrue(handler.handle_content_workflow(path, 'GET'))
+                send.assert_called_once_with(401, {'error': 'unauthorized'})
+            send.reset_mock()
+            with patch.object(handler, 'current_user', return_value=self.users['tech']):
+                self.assertTrue(handler.handle_content_workflow(path, 'GET'))
+                send.assert_called_once_with(200, {'portalId': str(self.portal)})
+            send.reset_mock()
+            with patch.object(handler, 'current_user', return_value=self.users['other']):
+                self.assertTrue(handler.handle_content_workflow(path, 'GET'))
+                send.assert_called_once_with(404, {'error': 'workflow_task_not_found'})
+            send.reset_mock()
+            with patch.object(handler, 'current_user', return_value=self.users['admin']):
+                handler.path = path + '?batch_id=missing'
+                self.assertTrue(handler.handle_content_workflow(path, 'GET'))
+                send.assert_called_once_with(404, {'error': 'workflow_task_not_found'})
+
     def test_semantic_workset_shows_saved_finals_to_assignee_and_admin(self):
         self.plan(self.portal)
         self.plan(self.ozon)
@@ -459,7 +580,8 @@ class ContentWorkflowTest(unittest.TestCase):
                                (json.dumps({'description':'Прежнее предложение'}),task))
 
                 server.workflow_start_batch(portal,{'batchId':task,'action':'regenerate'},user)
-                expected = 'Спрей — средство от моли.'
+                sentence = 'Спрей — средство от моли для защиты одежды при хранении. '
+                expected = (sentence * (41 if portal == self.ozon else 33)).strip()
 
                 def completion(description):
                     content = {'description':{'value':description,'reason':'Уточнено назначение'},
