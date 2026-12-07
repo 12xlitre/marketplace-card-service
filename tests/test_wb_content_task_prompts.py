@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +47,26 @@ class WbContentTaskPromptsTest(unittest.TestCase):
     self.assertEqual(set(result["draftContent"]), {"title"})
     self.assertLessEqual(len(result["draftContent"]["title"]["value"]), 60)
     expand.assert_not_called()
+
+  def test_short_description_expands_within_wb_limit_after_compression(self):
+    sentence = 'Для хранения одежды подходит чехол из плотной ткани с застёжкой. '
+    overlong = (sentence * 40).strip()
+    preferred = (sentence * 29).strip()
+    self.assertGreater(len(overlong), 2000)
+    self.assertTrue(1800 <= len(preferred) <= 2000)
+    replies = [({'choices': [{'message': {'content': json.dumps({'description': {'value': value}})}}]}, 'test-model', 'test-provider')
+               for value in (overlong, preferred)]
+    with patch.object(server, 'content_reoptimization_completion', side_effect=replies) as model:
+      result = server.build_wb_content_task_result(
+        'demo-wb', '123', self.card, [{'query': 'чехол для хранения', 'wbCount': 90}], [], [], ['description'],
+      )['draftContent']
+
+    first, repair = [json.loads(call.args[0][1]['content']) for call in model.call_args_list]
+    constraints = first['evidenceBundle']['constraints']
+    self.assertEqual((constraints['descriptionTargetMinChars'], constraints['descriptionTargetMaxChars']), (1800, 2000))
+    self.assertEqual(repair['draftToShorten'], overlong)
+    self.assertEqual(repair['targetChars'], [1800, 2000])
+    self.assertEqual(result['description']['value'], preferred)
 
   def test_characteristics_require_confirmed_names_and_values(self):
     draft = {"characteristics": [

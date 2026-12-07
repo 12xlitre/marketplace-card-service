@@ -20,6 +20,91 @@ class OzonContentTaskPromptsTest(unittest.TestCase):
     )
     return result["draftContent"]["description"]
 
+  def test_expansion_policy_uses_visible_source_length_and_preserves_empty_policy(self):
+    for limit, minimum, empty_maximum in ((4000, 1200, 2500), (2000, 1700, 1950)):
+      with self.subTest(limit=limit):
+        short = server.content_task_description_constraints('<p>' + 'а' * 1000 + '</p>', limit, minimum, empty_maximum)
+        self.assertEqual(short['originalDescriptionChars'], 1000)
+        self.assertEqual(short['descriptionTargetMinChars'], 2250 if limit == 4000 else 1800)
+        self.assertEqual(short['descriptionTargetMaxChars'], min(2500, limit))
+        self.assertEqual(short['descriptionMaxChars'], min(2500, limit))
+        self.assertEqual(short['descriptionExpansionMinChars'], 1150)
+        self.assertNotIn('descriptionTargetWords', short)
+
+        detailed = server.content_task_description_constraints('а' * 1001, limit, minimum, empty_maximum)
+        self.assertEqual((detailed['descriptionTargetMinChars'], detailed['descriptionTargetMaxChars']), (901, 1101))
+        self.assertNotIn('descriptionExpansionMinChars', detailed)
+
+        empty = server.content_task_description_constraints('<p> </p>', limit, minimum, empty_maximum)
+        self.assertEqual((empty['descriptionTargetMinChars'], empty['descriptionTargetMaxChars']), (minimum, empty_maximum))
+        self.assertNotIn('descriptionExpansionMinChars', empty)
+
+  def test_short_description_rewrites_keyword_footer_into_expanded_prose(self):
+    self.original = 'Стальная подставка для книг.'
+    preferred = (self.rewrite_sentence * 49).strip()
+    self.assertTrue(2250 <= len(preferred) <= 2500)
+    contaminated = preferred + ' Ключевые запросы: стальная подставка, подставка для книг.'
+    replies = [description_completion(json.dumps({'description': {'value': value}})) for value in (contaminated, preferred)]
+    with patch.object(server, 'content_reoptimization_completion', side_effect=replies) as model:
+      result = self.generate_description()
+
+    first, repair = [call.args[0] for call in model.call_args_list]
+    constraints = json.loads(first[1]['content'])['evidenceBundle']['constraints']
+    self.assertEqual((constraints['descriptionTargetMinChars'], constraints['descriptionTargetMaxChars']), (2250, 2500))
+    self.assertIn('Разверни короткое исходное описание', first[0]['content'])
+    self.assertIn('Разверни короткое исходное описание', repair[0]['content'])
+    self.assertEqual(json.loads(repair[1]['content'])['targetChars'], [2250, 2500])
+    self.assertEqual(result['value'], preferred)
+
+  def test_short_description_keeps_annotated_growth_but_rejects_source_size_rewrite(self):
+    self.original = 'Стальная подставка для книг.'
+    tiny_rewrite = 'Подставка для книг из стали.'
+    tiny_reply = description_completion(json.dumps({'description': {'value': tiny_rewrite}}))
+    expanded = ('На стальной подставке удобно разместить книги. '
+                'Она помогает выделить отдельное место для подборки книг на столе или полке.')
+    expanded_reply = description_completion(json.dumps({'description': {'value': expanded}}))
+    with patch.object(server, 'content_reoptimization_completion', side_effect=[tiny_reply, expanded_reply, TimeoutError()]) as model:
+      result = self.generate_description()
+
+    feedback = model.call_args_list[1].args[0][-1]['content']
+    self.assertIn('от 2250 до 2500', feedback)
+    self.assertIn('факты из карточки', feedback)
+    self.assertEqual(result['value'], expanded)
+    self.assertIn(f'новое {len(expanded)}', result['reason'])
+    self.assertIn('2250–2500', result['reason'])
+
+    with patch.object(server, 'content_reoptimization_completion', return_value=tiny_reply) as model:
+      with self.assertRaises(server.ContentTaskDescriptionError):
+        self.generate_description()
+    self.assertEqual(model.call_count, 3)
+
+  def test_short_description_prefers_full_draft_over_usable_shorter_rewrite(self):
+    self.original = 'Стальная подставка для книг.'
+    shorter = (self.rewrite_sentence * 31).strip()
+    preferred = (self.rewrite_sentence * 51).strip()
+    self.assertTrue(1200 < len(shorter) < 2250)
+    replies = [description_completion(json.dumps({'description': {'value': value}})) for value in (shorter, preferred)]
+    with patch.object(server, 'content_reoptimization_completion', side_effect=replies) as model:
+      result = self.generate_description()
+    self.assertEqual(model.call_count, 2)
+    self.assertEqual(result['value'], preferred)
+
+  def test_short_description_cap_counts_saved_paragraph_separators(self):
+    self.original = 'Стальная подставка для книг.'
+    raw_paragraphs = f"<p>{self.rewrite_sentence.strip().rstrip('.')}</p>" * 54
+    long_paragraphs = server.workflow_crm_plain_text(raw_paragraphs, 3)
+    self.assertLessEqual(len(' '.join(long_paragraphs.split())), 2500)
+    self.assertGreater(len(long_paragraphs), 2500)
+    preferred = (self.rewrite_sentence * 51).strip()
+    replies = [description_completion(json.dumps({'description': {'value': value}})) for value in (raw_paragraphs, preferred)]
+    with patch.object(server, 'content_reoptimization_completion', side_effect=replies) as model:
+      result = self.generate_description()
+
+    repair = json.loads(model.call_args_list[1].args[0][1]['content'])
+    self.assertEqual(repair['draftChars'], len(long_paragraphs))
+    self.assertEqual(repair['targetChars'], [2250, 2500])
+    self.assertEqual(result['value'], preferred)
+
   def test_description_keeps_closest_usable_reply_after_late_failure(self):
     shorter = (self.rewrite_sentence * 19).strip()
     closest = (self.rewrite_sentence * 20).strip()
