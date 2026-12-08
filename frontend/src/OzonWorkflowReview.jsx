@@ -25,6 +25,60 @@ const errorText = {
   forbidden:'У вас нет прав на сохранение этой задачи.',
 };
 const staleReviewErrors = new Set(['workflow_version_conflict','workflow_content_review_conflict','workflow_card_not_ready']);
+const titleTemplateFields = [
+  {key:'type', label:'Тип товара', required:true},
+  {key:'brand', label:'Бренд', required:true},
+  {key:'series', label:'Серия в одежде и обуви'},
+  {key:'model', label:'Модель для шаблонизатора'},
+];
+
+function OzonTitleVariants({currentTitle, originalTitle, draftTitle, template, disabled, onApply}) {
+  const [templateOpen,setTemplateOpen]=useState(false);
+  const [values,setValues]=useState(()=>Object.fromEntries((template?.fields||[]).map(field=>[field.key,field.value])));
+  const original=originalTitle.trim();
+  const taskDraft=draftTitle.trim();
+  const distinctDraft=taskDraft&&taskDraft!==original;
+  const current=currentTitle.trim();
+  const selected=templateOpen?'template':current&&current===original?'original':distinctDraft&&current===taskDraft?'task':'';
+  const parts=titleTemplateFields.map(({key})=>(values[key]||'').trim().replace(/\s+/g,' '));
+  const preview=parts[0]&&parts[1]?parts.filter(Boolean).join(' '):'';
+  const exceedsLimit=preview.length>300;
+
+  function choose(event){
+    const choice=event.target.value;
+    setTemplateOpen(choice==='template');
+    if(choice==='original')onApply(original);
+    if(choice==='task')onApply(taskDraft);
+  }
+
+  return <section className="ozon-title-variants" aria-label="Варианты заголовка">
+    <label className="field-label">Вариант заголовка
+      <select className="select" value={selected} onChange={choose} disabled={disabled}>
+        <option value="" disabled>Ручной заголовок</option>
+        <option value="original" disabled={!original}>Название из карточки{original?` · ${original}`:''}</option>
+        {distinctDraft?<option value="task">Черновик задачи · {taskDraft}</option>:null}
+        {template?<option value="template">По полям Ozon{preview&&!exceedsLimit?` · ${preview}`:''}</option>:null}
+      </select>
+    </label>
+    {templateOpen&&template?<section className="ozon-title-template" aria-label="Шаблон заголовка Ozon">
+      <div className="ozon-title-template-fields">
+        {titleTemplateFields.map(({key,label,required})=><label className="field-label" key={key}>{label}
+          <input value={values[key]||''} disabled={disabled} maxLength={300} aria-required={required||undefined}
+            onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing)event.preventDefault();}}
+            onChange={event=>setValues(previous=>({...previous,[key]:event.target.value}))}/>
+        </label>)}
+      </div>
+      <div className="ozon-title-template-preview">
+        <strong>Предпросмотр в OptiCards</strong>
+        <p>{preview||'Заполните тип товара и бренд. Серию и модель можно оставить пустыми.'}</p>
+        {exceedsLimit?<p className="form-error" role="alert">Сократите заголовок до 300 символов.</p>:null}
+        <p className="status-note">На витрине название формирует Ozon.</p>
+      </div>
+      <button className="btn" type="button" disabled={disabled||!preview||exceedsLimit||preview===current}
+        onClick={()=>onApply(preview)}>Применить к черновику</button>
+    </section>:null}
+  </section>;
+}
 
 function OzonDescriptionRewrite({currentText, apiRequest, context, disabled, onApply, onReload}) {
   const [instruction,setInstruction]=useState('');
@@ -212,11 +266,15 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
       && JSON.stringify(content?.[field])===JSON.stringify(work.card.result?.[field]);
     return [field,(current?'':'В черновике карточки · ')+ozonWorkflowReviewStatus(mark[field])];
   }));
-  const nextReady=work?.cards.slice(currentIndex+1).some(card=>card.state==='generated'&&card.hasResult);
+  const titleOnly=fields.length===1&&fields[0]==='title';
+  const nextReady=work?.cards.slice(currentIndex+1).some(card=>(card.state==='generated'&&card.hasResult)
+    || (titleOnly&&card.state==='failed'&&!card.hasResult));
   const failed=work?.card.state==='failed'&&work.batch.status!=='planned';
-  const canStartManual=failed&&work.batch.canReview&&fields.length===1&&fields[0]==='description';
-  const canRetry=canStartManual&&['partial','review'].includes(work.batch.status)&&canRetryWorkflowDescription(work.card.error);
-  const originalDescription=canStartManual?cardDescriptionText(comparison.original?.description):'';
+  const manualField=failed&&work.batch.canReview&&fields.length===1&&['title','description'].includes(fields[0])?fields[0]:'';
+  const canRetry=manualField==='description'&&['partial','review'].includes(work.batch.status)&&canRetryWorkflowDescription(work.card.error);
+  const originalText=manualField?cardDescriptionText(comparison.original?.[manualField]):'';
+  const startManualLabel=manualField==='title'?(originalText.trim()?'Редактировать исходный заголовок':'Написать заголовок')
+    :(originalText.trim()?'Редактировать исходное описание':'Написать описание');
   const unavailable=failed?(workflowGenerationErrors[work.card.error]||'Черновик подготовить не удалось.'):
     (waitingStates[work?.batch.status==='planned'?'planned':work?.card.state]||'Черновик для этой карточки пока недоступен.');
   const message=error&&(errorText[error]||'Не удалось выполнить действие. Обновите данные и повторите.');
@@ -235,20 +293,24 @@ export default function OzonWorkflowReview({portalId,taskRun,apiRequest,onNaviga
     {!work&&!message?<p className="status-note">Загружаем черновик…</p>:null}
     {work&&!content?<div className="cw-review-field">
       <p className="status-note" role="status">{unavailable}</p>
-      {canStartManual?<div className="task-batch-actions ozon-review-actions">
+      {manualField?<div className="task-batch-actions ozon-review-actions">
         {canRetry?<button className="btn primary" type="button" disabled={retrying||reloading} onClick={retryDescription}>
           {retrying?'Ставим в очередь…':'Повторить'}
         </button>:null}
         <button className="btn" type="button" disabled={retrying||reloading} onClick={()=>{
           stopComparison.current?.();
           setError('');
-          setContent({description:originalDescription});
-        }}>{originalDescription.trim()?'Редактировать исходное описание':'Написать описание'}</button>
+          setContent({[manualField]:originalText});
+        }}>{startManualLabel}</button>
       </div>:null}
     </div>:null}
     {work&&content?<form onSubmit={save}>
       <WorkflowContentFields editor={{batch:work.batch,card:work.card,content}} loadedComparison={comparison}
         sectionStatus={statuses} readOnly={!work.batch.canReview||saving||reloading} onChange={setContent}
+        titleActions={work.batch.canReview&&fields.includes('title')?<OzonTitleVariants
+          key={`${cardKey}:${work.batch.generation}:${work.reviewRevision}:${refresh}`} currentTitle={content.title||''}
+          originalTitle={comparison.original?.title||''} draftTitle={work.card.result?.title||''} template={comparison.titleTemplate}
+          disabled={saving||reloading} onApply={title=>setContent(current=>({...current,title}))}/>:null}
         descriptionActions={work.batch.canReview? <OzonDescriptionRewrite
           key={`${work.batch.generation}:${work.reviewRevision}:${refresh}`} currentText={content.description||''}
           apiRequest={apiRequest} disabled={saving||reloading}

@@ -41,7 +41,7 @@ function TextComparison({field, original, draft, reason, edited, facts, expanded
   </details>;
 }
 
-export default function WorkflowContentFields({editor,base,apiRequest,onChange,loadedComparison,sectionStatus={},readOnly=false,descriptionActions}) {
+export default function WorkflowContentFields({editor,base,apiRequest,onChange,loadedComparison,sectionStatus={},readOnly=false,titleActions,descriptionActions}) {
   const {batch, card, content} = editor;
   const [comparison,setComparison]=useState(null);
   const [loadError,setLoadError]=useState(false);
@@ -64,6 +64,7 @@ export default function WorkflowContentFields({editor,base,apiRequest,onChange,l
       const label=field==='title'?(loadedComparison?'Заголовок':'Наименование'):'Описание';
       const draft=content[field]||'';
       return <div key={field} className="cw-review-field">
+        {field==='title'?titleActions:null}
         <label className="field-label">{label}<textarea required rows={field==='description'?12:undefined} value={draft} readOnly={readOnly}
           maxLength={loadedComparison?(field==='title'?300:6000):undefined}
           onChange={e=>onChange({...content,[field]:e.target.value})}/></label>

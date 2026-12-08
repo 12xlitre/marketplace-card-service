@@ -4,9 +4,11 @@ import { normalizeCardIdentifier, workflowCardIdentifiers } from "./workflowCard
 
 const staleSelectionErrors = new Set(["selected_cards_changed", "selected_cards_unknown_keys"]);
 
-function saveErrorText(error, marketplace) {
+function saveErrorText(error, marketplace, isAdding) {
   if (staleSelectionErrors.has(error.message)) {
-    return "Состав кабинета изменился. Обновите список и проверьте отмеченные карточки.";
+    return isAdding
+      ? "Состав кабинета изменился. Повторите добавление."
+      : "Состав кабинета изменился. Обновите список и проверьте отмеченные карточки.";
   }
   if (error.message === "selected_cards_not_found") {
     const { missingIds = [], ambiguousIds = [] } = error.payload || {};
@@ -17,8 +19,10 @@ function saveErrorText(error, marketplace) {
     ].filter(Boolean).join(" ");
   }
   const messages = {
-    selected_cards_invalid: "Проверьте формат номеров или ссылок в списке для добавления.",
-    selected_cards_conflict: "Одна карточка указана и для добавления, и для удаления. Оставьте для неё одно действие.",
+    selected_cards_invalid: isAdding
+      ? "Проверьте формат номеров или ссылок в списке для добавления."
+      : "Проверьте отмеченные карточки и повторите удаление.",
+    selected_cards_conflict: "Не удалось однозначно сопоставить карточку с товаром из магазина. Проверьте указанные номера.",
     selected_cards_limit: "Превышен лимит карточек. Сократите список для добавления.",
     selected_cards_unavailable: "Изменение состава недоступно для этого кабинета. Проверьте подключение и охват кабинета.",
     ozon_auth_error: "Ozon отклонил запрос. Проверьте ключ и права на чтение товаров.",
@@ -68,18 +72,22 @@ function SelectedCardsDialog({ portal, cards, marketplace, cardKey, apiRequest, 
   const addInputRef = useRef(null);
   const titleId = useId();
   const descriptionId = useId();
+  const [mode, setMode] = useState("add");
   const [addText, setAddText] = useState("");
   const [removeKeys, setRemoveKeys] = useState(new Set());
   const [query, setQuery] = useState("");
   const [reloadedCards, setReloadedCards] = useState(null);
   const [request, setRequest] = useState("");
   const [error, setError] = useState(null);
+  const [success, setSuccess] = useState("");
   const busy = Boolean(request);
+  const isAdding = mode === "add";
   const addIds = addText.trim();
+  const hasInput = isAdding ? Boolean(addIds) : removeKeys.size > 0;
   const portalPath = `/api/portals/${encodeURIComponent(portal.id)}`;
   const currentCards = reloadedCards || cards || [];
   const normalizedQuery = normalizeCardIdentifier(query);
-  const visibleCards = currentCards.filter((card) => !normalizedQuery
+  const visibleCards = isAdding ? [] : currentCards.filter((card) => !normalizedQuery
     || normalizeCardIdentifier(card.title).includes(normalizedQuery)
     || [...workflowCardIdentifiers(card)].some((id) => id.includes(normalizedQuery)));
 
@@ -93,6 +101,13 @@ function SelectedCardsDialog({ portal, cards, marketplace, cardKey, apiRequest, 
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, []);
+
+  function switchMode(nextMode) {
+    if (busy || nextMode === mode) return;
+    setMode(nextMode);
+    setError(null);
+    setSuccess("");
+  }
 
   function toggleRemoval(key) {
     setRemoveKeys((previous) => {
@@ -121,22 +136,31 @@ function SelectedCardsDialog({ portal, cards, marketplace, cardKey, apiRequest, 
 
   async function submit(event) {
     event.preventDefault();
-    if (busy || (!addIds && !removeKeys.size)) return;
+    if (busy || !hasInput || error?.reload) return;
     setRequest("save");
     setError(null);
+    setSuccess("");
     try {
       const result = await apiRequest(`${portalPath}/selected-cards`, {
         method: "POST",
-        body: JSON.stringify({ addIds, removeKeys: [...removeKeys] }),
+        body: JSON.stringify(isAdding ? { addIds } : { removeKeys: [...removeKeys] }),
       });
       onPortalUpdated?.(result.portal);
+      setReloadedCards(result.portal.realCards);
       const format = (count) => Number(count || 0).toLocaleString("ru-RU");
-      onNotice?.(result.added || result.removed
-        ? `Состав обновлён. Добавлено ${format(result.added)}, убрано ${format(result.removed)}.`
-        : "Состав карточек уже совпадает с указанным.");
-      onClose();
+      const message = isAdding
+        ? (result.added ? `Добавлено ${format(result.added)}.` : "Указанные товары уже есть в кабинете.")
+        : `Удалено ${format(result.removed)}.`;
+      setSuccess(message);
+      onNotice?.(message);
+      if (isAdding) {
+        setAddText("");
+      } else {
+        setRemoveKeys(new Set());
+        setQuery("");
+      }
     } catch (requestError) {
-      setError({ text: saveErrorText(requestError, marketplace), reload: staleSelectionErrors.has(requestError.message) });
+      setError({ text: saveErrorText(requestError, marketplace, isAdding), reload: !isAdding && staleSelectionErrors.has(requestError.message) });
     } finally {
       setRequest("");
     }
@@ -153,41 +177,51 @@ function SelectedCardsDialog({ portal, cards, marketplace, cardKey, apiRequest, 
             <h2 id={titleId}>Изменить состав карточек</h2>
             <p id={descriptionId}>Состав меняется только в OptiCards. Задачи, черновики и история сохраняются.</p>
           </div>
-          <button className="icon-btn" type="button" aria-label="Закрыть" onClick={onClose} disabled={busy}><X size={18} /></button>
+          <button className="icon-btn" type="button" aria-label="Закрыть окно" onClick={onClose} disabled={busy}><X size={18} /></button>
         </div>
         <div className="modal-body">
-          <label className="field-label">
-            {marketplace === "WB" ? "Добавить из WB по nmID или ссылке на товар" : "Добавить из Ozon по SKU, Ozon ID или артикулу продавца (offer ID)"}
-            <textarea ref={addInputRef} value={addText} onChange={(event) => setAddText(event.target.value)} placeholder="Вставьте список столбцом или через запятую" rows={3} disabled={busy} />
-          </label>
-          <fieldset className="selected-cards-removal" disabled={busy}>
-            <legend>Убрать из кабинета</legend>
-            {currentCards.length ? <>
-              <label className="field-label">
-                Поиск по названию или номеру
-                <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
-              </label>
-              <p className="status-note" role="status">Отмечено {removeKeys.size}</p>
-              {visibleCards.length ? <div className="selected-cards-list">
-                {visibleCards.map((card) => {
-                  const key = cardKey(card);
-                  return <label className="selected-cards-option" key={key}>
-                    <input type="checkbox" checked={removeKeys.has(key)} onChange={() => toggleRemoval(key)} />
-                    <span><strong>{card.title || "Карточка товара"}</strong><small>{cardIdentifiersLabel(card, marketplace, key)}</small></span>
-                  </label>;
-                })}
-              </div> : <p className="status-note">По этому запросу карточек нет.</p>}
-            </> : <p className="status-note">В кабинете пока нет карточек.</p>}
-          </fieldset>
+          <div className="selected-cards-modes" role="group" aria-label="Действие с товарами">
+            <button type="button" className="btn" aria-pressed={isAdding} onClick={() => switchMode("add")} disabled={busy}>Добавить</button>
+            <button type="button" className="btn" aria-pressed={!isAdding} onClick={() => switchMode("remove")} disabled={busy}>Удалить</button>
+          </div>
+          {isAdding ? (
+            <label className="field-label">
+              {marketplace === "WB" ? "Добавить из WB по nmID или ссылке на товар" : "Добавить из Ozon по SKU, Ozon ID или артикулу продавца (offer ID)"}
+              <textarea ref={addInputRef} value={addText} onChange={(event) => setAddText(event.target.value)} placeholder="Вставьте список столбцом или через запятую" rows={3} disabled={busy} />
+            </label>
+          ) : (
+            <fieldset className="selected-cards-removal" disabled={busy}>
+              <legend>Удалить из кабинета</legend>
+              {currentCards.length ? <>
+                <label className="field-label">
+                  Поиск по названию или номеру
+                  <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+                </label>
+                <p className="status-note" role="status">Отмечено {removeKeys.size}</p>
+                {visibleCards.length ? <div className="selected-cards-list">
+                  {visibleCards.map((card) => {
+                    const key = cardKey(card);
+                    return <label className="selected-cards-option" key={key}>
+                      <input type="checkbox" checked={removeKeys.has(key)} onChange={() => toggleRemoval(key)} />
+                      <span><strong>{card.title || "Карточка товара"}</strong><small>{cardIdentifiersLabel(card, marketplace, key)}</small></span>
+                    </label>;
+                  })}
+                </div> : <p className="status-note">По этому запросу карточек нет.</p>}
+              </> : <p className="status-note">В кабинете пока нет карточек.</p>}
+            </fieldset>
+          )}
+          {success ? <p className="status-note" role="status">{success}</p> : null}
           {error ? <div className="form-error" role="alert">
             {error.text} {error.reload ? <button className="btn" type="button" onClick={reloadCards}>Обновить список</button> : null}
           </div> : null}
           {request === "refresh" ? <p className="status-note" role="status">Обновляем список карточек…</p> : null}
         </div>
         <div className="modal-actions">
-          <button className="btn ghost" type="button" onClick={onClose} disabled={busy}>Отмена</button>
-          <button className="btn primary" type="submit" disabled={busy || (!addIds && !removeKeys.size) || error?.reload}>
-            {request === "save" ? "Сохраняем состав…" : "Сохранить состав"}
+          <button className="btn ghost" type="button" onClick={onClose} disabled={busy}>Закрыть</button>
+          <button className={isAdding ? "btn primary" : "btn danger"} type="submit" disabled={busy || !hasInput || error?.reload}>
+            {isAdding
+              ? (request === "save" ? "Добавляем товары…" : "Добавить товары")
+              : (request === "save" ? "Удаляем товары…" : "Удалить выбранные товары")}
           </button>
         </div>
       </form>

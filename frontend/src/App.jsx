@@ -11,6 +11,7 @@ import CardMetrics from "./CardMetrics";
 import ContentWorkflow, {ContentWorkflowSettings, LegacySemanticBatchButton} from "./ContentWorkflow";
 import OzonWorkflowReview from "./OzonWorkflowReview";
 import SelectedCardsEditor from "./SelectedCardsEditor";
+import { readOzonRichContent } from "./ozonRichContent";
 import "./ozonSemanticLayout.css";
 import { ozonWorkflowReviewStatus } from "./workflowPresentation";
 import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState, sortSemanticReviewRows } from "./semanticRelevance";
@@ -11890,7 +11891,7 @@ function OzonCardDetailScreen({ card, portal, canManage = false, onBack, backLab
                     </div>
                     <Tag tone="blue">{valueCount(characteristics)} {pluralRu(valueCount(characteristics), "поле", "поля", "полей")}</Tag>
                   </div>
-                  <CharacteristicsBlock items={characteristics} />
+                  <CharacteristicsBlock items={characteristics} ozon />
                 </section>
 
                 <CardMetrics portal={portal} card={card} apiRequest={apiRequest} />
@@ -12730,7 +12731,7 @@ function OzonChangesPanel({ card, portal, draft, status = "idle", onDraftSaved }
             </div>
             <Tag tone={characteristicsChanged ? "amber" : "blue"}>{characteristicsChanged ? "изменены" : "snapshot"}</Tag>
           </div>
-          <CharacteristicsBlock items={characteristicDraft} />
+          <CharacteristicsBlock items={characteristicDraft} ozon />
         </section>
       ) : null}
       <div className="panel-actions">
@@ -21373,9 +21374,13 @@ function PrimitiveValueList({ values }) {
   );
 }
 
-function CharacteristicsBlock({ items }) {
+function CharacteristicsBlock({ items, ozon = false }) {
   if (isEmptyValue(items)) {
     return <div className="empty-state"><span>Характеристики не заполнены</span></div>;
+  }
+  if (ozon && typeof items === "object") {
+    const rows = Array.isArray(items) ? items : Object.entries(items).map(([name, value]) => ({ name, value }));
+    return <CharacteristicsList items={rows} ozon />;
   }
   if (Array.isArray(items) && items.every((item) => item && typeof item === "object" && ("name" in item || "charcName" in item))) {
     return <CharacteristicsList items={items} />;
@@ -22502,14 +22507,56 @@ function DraftSourceMark({ source }) {
   return null;
 }
 
-function CharacteristicsList({ items }) {
+function ozonCharacteristicText({ label, value }) {
+  const values = (Array.isArray(value) ? value : [value]).filter((item) => !isEmptyValue(item));
+  if (!values.length || !values.every(isPrimitiveDisplayValue)) return "";
+  const text = values.map(valueSummary);
+  const name = normalizedCharacteristicName(label);
+  const hashtags = ["хештеги", "хэштеги", "hashtags"].includes(name);
+  const annotation = ["аннотация", "annotation"].includes(name);
+  if (!hashtags && !annotation && !text.some((item) => item.length > 72 || item.includes("\n"))) return "";
+  return text.join(hashtags ? " " : "\n");
+}
+
+function OzonRichContentPreview({ content }) {
+  const { images, source } = content;
+  return (
+    <div className="ozon-rich-content">
+      {images.length ? (
+        <ul className="ozon-rich-content-gallery" aria-label="Изображения Rich-контента">
+          {images.map(({ src, mobile, alt }, index) => (
+            <li key={`${src}-${index}`}>
+              <a href={src} target="_blank" rel="noopener noreferrer" title="Открыть изображение">
+                <picture>
+                  {mobile && mobile !== src ? <source media="(max-width: 640px)" srcSet={mobile} /> : null}
+                  <img src={src} alt={alt || `Изображение Rich-контента ${index + 1}`} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                </picture>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : <span className="raw-field-value field-empty">{source ? "Предпросмотр недоступен" : "Пусто"}</span>}
+      {source ? (
+        <details className="ozon-rich-content-source">
+          <summary>Исходные данные JSON</summary>
+          <pre className="json-value">{source}</pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function CharacteristicsList({ items, ozon = false }) {
   return (
     <div className="characteristics-list">
       {characteristicRows(items).map((row) => {
+        const richContent = ozon ? readOzonRichContent(row.label, row.value) : null;
+        const text = ozon && !richContent ? ozonCharacteristicText(row) : "";
         return (
-          <div className="characteristic-row" key={row.key}>
-            <span>{row.label}</span>
-            <RawFieldValue value={row.value} />
+          <div className={`characteristic-row${richContent || text ? " ozon-characteristic-wide" : ""}`} key={row.key}>
+            <span>{richContent ? "Rich-контент" : row.label}</span>
+            {richContent ? <OzonRichContentPreview content={richContent} /> :
+              text ? <p className="raw-field-value ozon-characteristic-text">{text}</p> : <RawFieldValue value={row.value} />}
           </div>
         );
       })}

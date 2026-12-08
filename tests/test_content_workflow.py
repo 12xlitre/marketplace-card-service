@@ -726,6 +726,131 @@ class ContentWorkflowTest(unittest.TestCase):
         self.assertEqual(final['cards'][2],detail['cards'][2])
         self.assertEqual(final['cards'][1]['error'],'')
 
+    def test_ozon_title_template_uses_only_unambiguous_clothing_facts(self):
+        attributes = [
+            {'id':8229,'name':'Тип','value':['Легинсы']},
+            {'id':31,'name':'Ozon #31','value':['Amaressence']},
+            {'id':85,'name':'Бренд','value':['Другой бренд']},
+            {'name':'Название модели (для объединения в одну карточку)','value':['Не часть заголовка']},
+        ]
+        raw = {
+            'attributes': {'attributes': [
+                {'id':90240,'values':[{'value':'Active, Fit'}]},
+                {'id':90241,'values':[{'value':'Air'}]},
+            ]},
+            'attributeDefinitions': [
+                {'id':90240,'name':'Серия в одежде и обуви'},
+                {'id':90241,'name':'Название модели для шаблонизатора'},
+            ],
+        }
+        card = {'title':'Эту строку нельзя разбирать','category':'Одежда','typeId':90242,
+                'characteristics':attributes,'rawFields':raw}
+        expected = {'type':'Легинсы','brand':'Amaressence','series':'Active, Fit','model':'Air'}
+        def fields(snapshot):
+            result = server.workflow_ozon_title_template(snapshot)
+            return {field['key']:field['value'] for field in result['fields']}
+        self.assertEqual(fields(card),expected)
+        self.assertEqual(fields({**card,'typeName':'Брюки'}),{**expected,'type':''})
+        conflicting = {**card,'characteristics':[*attributes,{'name':'Бренд в одежде и обуви','value':['Другой']}]}
+        self.assertEqual(fields(conflicting),{**expected,'brand':''})
+        partial = {**card,'rawFields':{},'characteristics':[attributes[1],attributes[-1]]}
+        self.assertEqual(fields(partial),{'type':'','brand':'Amaressence','series':'','model':''})
+        self.assertEqual(fields({**partial,'typeName':'Легинсы'})['type'],'Легинсы')
+        self.assertIsNone(server.workflow_ozon_title_template({**card,'categoryPath':['Одежда','Спецодежда']}))
+        self.assertIsNone(server.workflow_ozon_title_template({**card,'characteristics':[
+            {'id':8229,'name':'Тип','value':['Легинсы рабочие']},attributes[1]]}))
+        self.assertIsNone(server.workflow_ozon_title_template({**partial,'characteristics':[attributes[2]]}))
+
+    def test_failed_ozon_title_review_uses_frozen_facts_and_advances_to_failed_or_generated_cards(self):
+        portal = self.ozon
+        specialist = self.users['tech']
+        keys = ['1001','1002','1003']
+        characteristics = [
+            {'id':8229,'name':'Тип','value':['Легинсы']},
+            {'id':31,'name':'Бренд в одежде и обуви','value':['Amaressence']},
+            {'name':'Серия в одежде и обуви','value':['Active']},
+            {'name':'Название модели для шаблонизатора','value':['Air']},
+        ]
+        cards = [{**CARD,'cardKey':key,'nmID':key,'sku':key,'title':'Имя из снимка','characteristics':characteristics}
+                 for key in keys]
+        with server.connect_db() as db:
+            db.execute('UPDATE portals SET cards_snapshot_json=? WHERE id=?',(json.dumps(cards),portal))
+        self.plan(portal,cardKeys=keys,tasks=['optimized_product_title'])
+        batch = self.batch('content',portal)['id']
+        old_content = {'title':'Ранее сохранённое имя','description':'Текст редактора',
+                       'characteristics':[{'name':'Цвет','value':'чёрный'}]}
+        old_draft = server.save_ozon_card_draft(portal,{'cardKey':'1001','sku':'1001','content':old_content},
+                                               specialist)['draft']['draft']
+        with server.connect_db() as db:
+            db.execute('UPDATE portals SET cards_snapshot_json=? WHERE id=?',
+                       (json.dumps([{**card,'title':'Другое имя','characteristics':[]} for card in cards]),portal))
+            db.execute("UPDATE workflow_batches SET status='partial',generation=2 WHERE id=?",(batch,))
+            db.execute("UPDATE workflow_cards SET state='failed',error='workflow_model_unavailable' WHERE batch_id=?",(batch,))
+            db.execute("UPDATE workflow_cards SET state='generated',error='',result_json=? WHERE batch_id=? AND card_key='1003'",
+                       (json.dumps({'title':'Готовое название'}),batch))
+            sessions = {login: server.create_session(db,self.users[login]['id']) for login in ('tech','other')}
+
+        def request(path, *, login='tech', payload=None):
+            data = json.dumps(payload).encode() if payload is not None else b''
+            method = 'POST' if payload is not None else 'GET'
+            handler = object.__new__(server.OpticardsHandler)
+            handler.client_address = ('127.0.0.1',0)
+            handler.rfile = io.BytesIO((f'{method} {path} HTTP/1.1\r\n'
+                                       f'Cookie: {server.SESSION_COOKIE}={sessions[login]}\r\n'
+                                       f'Content-Length: {len(data)}\r\n\r\n').encode()+data)
+            handler.wfile = io.BytesIO()
+            handler.handle_one_request()
+            headers, body = handler.wfile.getvalue().split(b'\r\n\r\n',1)
+            return int(headers.split()[1]),json.loads(body)
+
+        comparison = f'/api/content-workflow/comparison?portal_id={portal}&batch_id={batch}&card_key=1001'
+        def review(**updates):
+            return request('/api/content-workflow',payload={**manual,**updates})
+
+        with patch.object(server,'ozon_request_json',side_effect=AssertionError('unexpected Ozon call')):
+            denied,_ = request(comparison+'&work=1',login='other')
+            self.assertEqual(denied,403)
+            self.assertEqual(request(comparison)[0],404)
+            status, details = request(comparison+'&work=1')
+            self.assertEqual(status,200)
+            self.assertEqual(details['original'],{'title':'Имя из снимка'})
+            self.assertEqual(details['titleTemplate']['fields'],[
+                {'key':'type','value':'Легинсы'}, {'key':'brand','value':'Amaressence'},
+                {'key':'series','value':'Active'}, {'key':'model','value':'Air'},
+            ])
+            self.assertIsNone(details['work']['card']['result'])
+            self.assertEqual(server.get_ozon_card_draft(portal,'1001',specialist)['draft']['draft'],old_draft)
+
+            manual = {'action':'review_card','portalId':portal,'batchId':batch,'cardKey':'1001','generation':2,
+                      'reviewRevision':details['work']['reviewRevision'],
+                      'content':{'title':'Легинсы Amaressence Active Air'}}
+            self.assertEqual(review()[1]['error'],'workflow_schedule_required')
+            server.workflow_schedule_task(portal,{'batchId':batch,'day':'2026-11-09','minutes':30},specialist)
+            self.assertEqual(review(generation=1)[1]['error'],'workflow_version_conflict')
+            self.assertEqual(review(generation='2')[1]['error'],'workflow_content_review_conflict')
+            self.assertEqual(review(reviewRevision=None)[1]['error'],'workflow_content_review_conflict')
+            self.assertEqual(review(reviewRevision='another-revision')[1]['error'],'workflow_content_review_conflict')
+            status, saved = review()
+            self.assertEqual(status,200)
+            self.assertEqual(saved['nextCardKey'],'1002')
+            self.assertEqual(saved['ozonDraft']['draft']['content'],
+                             {**old_draft['content'],'title':manual['content']['title']})
+            self.assertEqual(server.workflow_list(portal,specialist,batch)['batch']['status'],'partial')
+
+            _,second = request(comparison.replace('card_key=1001','card_key=1002')+'&work=1')
+            status, saved = review(cardKey='1002',reviewRevision=second['work']['reviewRevision'],
+                                   content={'title':'Вторая ручная правка'})
+            self.assertEqual(status,200)
+            self.assertEqual(saved['nextCardKey'],'1003')
+
+        final = server.workflow_list(portal,specialist,batch)['batch']
+        self.assertEqual(final['status'],'review')
+        self.assertEqual([card['state'] for card in final['cards']],['reviewed','reviewed','generated'])
+        self.assertEqual(final['cards'][2]['result'],{'title':'Готовое название'})
+        with server.connect_db() as db:
+            frozen = db.execute('SELECT snapshot_json FROM workflow_cards WHERE batch_id=? ORDER BY position',(batch,))
+            self.assertEqual([json.loads(row[0]) for row in frozen],cards)
+
     def test_selective_description_retry_versions_only_matching_outputs(self):
         portal = self.ozon
         actor = self.users['tech']

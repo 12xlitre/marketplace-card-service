@@ -26118,6 +26118,85 @@ def workflow_ozon_card_review_work(db, batch, row, fields, user):
   }
 
 
+def workflow_ozon_title_template(card):
+  """Project the documented clothing formula from the task's frozen facts."""
+  if not isinstance(card, dict):
+    return None
+  raw = card.get('rawFields') if isinstance(card.get('rawFields'), dict) else {}
+  field_names = {
+    'тип': 'type',
+    'тип товара': 'type',
+    'бренд в одежде и обуви': 'brand',
+    'серия в одежде и обуви': 'series',
+    'название модели для шаблонизатора': 'model',
+  }
+  values = {key: {} for key in ('type', 'brand', 'series', 'model')}
+  identified_clothing = False
+  attribute_ids = {'8229': 'type', '31': 'brand'}
+  definitions = raw.get('attributeDefinitions')
+  names_by_id = {
+    audit_str(item.get('id')): item.get('name')
+    for item in (definitions if isinstance(definitions, list) else [])
+    if isinstance(item, dict)
+  }
+  attributes = raw.get('attributes')
+  if isinstance(attributes, dict):
+    attributes = attributes.get('attributes')
+  for source in (card.get('characteristics'), raw.get('characteristics'), attributes):
+    if isinstance(source, dict):
+      source = [{'name': name, 'value': value} for name, value in source.items()]
+    if not isinstance(source, list):
+      continue
+    for item in source:
+      if not isinstance(item, dict):
+        continue
+      attribute_id = audit_str(item.get('id') or item.get('attribute_id') or item.get('attributeId') or item.get('charcId'))
+      name = audit_normalized(item.get('name') or names_by_id.get(attribute_id))
+      field = attribute_ids.get(attribute_id) or field_names.get(name)
+      if not field:
+        continue
+      if field in ('brand', 'series'):
+        identified_clothing = True
+      value = item.get('value')
+      if value in (None, '', []):
+        value = item.get('values')
+      for item_value in (value if isinstance(value, list) else [value]):
+        if isinstance(item_value, dict):
+          item_value = item_value.get('value') or item_value.get('name')
+        if not isinstance(item_value, str) or not item_value.strip():
+          continue
+        item_value = item_value.strip()
+        normalized = audit_normalized(item_value)
+        if field == 'type' and not any(char.isalpha() for char in item_value):
+          continue
+        if field == 'brand' and normalized in {'нет бренда', 'без бренда'}:
+          values[field][''] = ''
+        else:
+          values[field].setdefault(normalized, item_value)
+  if not identified_clothing:
+    return None
+
+  for source in (card, raw):
+    for key in ('typeName', 'type_name'):
+      value = source.get(key)
+      if isinstance(value, str) and any(char.isalpha() for char in value):
+        values['type'].setdefault(audit_normalized(value), value.strip())
+    for key in ('category', 'categoryName', 'descriptionCategoryName', 'description_category_name',
+                'subjectName', 'categoryPath', 'category_path'):
+      if re.search(r'\bспецодежд', audit_normalized(source.get(key))):
+        return None
+
+  if any(re.search(r'\b(?:спецодежд\w*|рабочий|рабочая|рабочее|рабочие)\b', value) for value in values['type']):
+    return None
+  fields = []
+  for key, candidates in values.items():
+    value = next(iter(candidates.values())) if len(candidates) == 1 else ''
+    if len(value) > 300:
+      value = ''
+    fields.append({'key': key, 'value': value})
+  return {'fields': fields}
+
+
 def workflow_content_comparison(portal, batch_id, card_key, user, include_work=False):
   with semantic_job_connection() as db:
     if include_work:
@@ -26136,9 +26215,17 @@ def workflow_content_comparison(portal, batch_id, card_key, user, include_work=F
       if marketplace!='Ozon':
         raise workflow_error('workflow_task_not_found',404)
       work={'work':workflow_ozon_card_review_work(db,batch,row,fields,user)}
-  if not row['result_json'] and not (include_work and row['state']=='failed' and fields==['description']):
+  raw = None
+  if include_work and 'title' in fields:
+    raw = json.loads(row['snapshot_json'])
+    title_template = workflow_ozon_title_template(raw)
+    if title_template:
+      work['titleTemplate'] = title_template
+  manual_review = include_work and row['state']=='failed' and fields in (['description'], ['title'])
+  if not row['result_json'] and not manual_review:
     return {'generation':batch['generation'],**work}
-  raw=json.loads(row['snapshot_json'])
+  if raw is None:
+    raw = json.loads(row['snapshot_json'])
   result=json.loads(row['result_json'] or '{}')
   saved=result.get('_generationReasons') or {}
   reasons={field:saved[field]['reason'] for field in fields if field in saved and field in result
@@ -26811,12 +26898,13 @@ def workflow_review_card(portal, payload, user):
     if batch['status'] in ('approved','cancelled','archived'): raise workflow_error('workflow_task_closed',409)
     if payload.get('generation') is not None and int(payload['generation'])!=batch['generation']: raise workflow_error('workflow_version_conflict',409)
     marketplace = db.execute('SELECT marketplace FROM portals WHERE id=?',(portal,)).fetchone()[0]
-    manual_description = (marketplace=='Ozon' and batch['kind']=='content'
-                          and json.loads(batch['fields_json'])==['description']
-                          and card['state']=='failed' and not card['result_json'])
-    if card['state'] not in ('ready','generated','reviewed') and not manual_description:
+    fields = json.loads(batch['fields_json'])
+    manual_review = (marketplace=='Ozon' and batch['kind']=='content'
+                     and fields in (['description'], ['title'])
+                     and card['state']=='failed' and not card['result_json'])
+    if card['state'] not in ('ready','generated','reviewed') and not manual_review:
       raise workflow_error('workflow_card_not_ready')
-    if manual_description and (type(payload.get('generation')) is not int or not payload.get('reviewRevision')):
+    if manual_review and (type(payload.get('generation')) is not int or not payload.get('reviewRevision')):
       raise workflow_error('workflow_content_review_conflict',409)
     if batch['kind']=='semantic':
       final = workflow_final_from_card(db,portal,card['card_key'],marketplace)
@@ -26834,7 +26922,6 @@ def workflow_review_card(portal, payload, user):
       if not isinstance(content,dict): raise workflow_error('invalid_content')
       previous = json.loads(card['result_json'] or '{}')
       clean = {}
-      fields = json.loads(batch['fields_json'])
       for section in fields:
         if section == 'characteristics':
           rows = content.get(section)
@@ -26858,15 +26945,18 @@ def workflow_review_card(portal, payload, user):
         draft_row,transferred=workflow_apply_ozon_review(db,batch,card,fields,clean,user,payload.get('reviewRevision'),unchanged)
         response['ozonDraft']=public_ozon_card_draft(draft_row)
         next_card=db.execute(
-          "SELECT card_key FROM workflow_cards WHERE batch_id=? AND position>? AND state='generated' AND result_json IS NOT NULL ORDER BY position LIMIT 1",
-          (batch['id'],card['position']),
+          '''SELECT card_key FROM workflow_cards WHERE batch_id=? AND position>?
+            AND ((state='generated' AND result_json IS NOT NULL)
+              OR (? AND state='failed' AND COALESCE(result_json,'')=''))
+            ORDER BY position LIMIT 1''',
+          (batch['id'],card['position'],fields==['title']),
         ).fetchone()
         response['nextCardKey']=next_card['card_key'] if next_card else None
         if unchanged and transferred:
           workflow_event(db,portal,user,'card_reviewed',batch['period_id'],batch['id'],cardKey=card['card_key'])
       if unchanged: return response
       db.execute("UPDATE workflow_cards SET result_json=?,state='reviewed',error='' WHERE batch_id=? AND card_key=?",(semantic_json(clean),batch['id'],card['card_key']))
-    manual_partial = manual_description and batch['status']=='partial'
+    manual_partial = manual_review and batch['status']=='partial'
     manual_ready = manual_partial and not db.execute(
       "SELECT 1 FROM workflow_cards WHERE batch_id=? AND state NOT IN ('generated','reviewed')",(batch['id'],)
     ).fetchone()

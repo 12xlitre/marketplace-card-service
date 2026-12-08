@@ -15,3 +15,45 @@
   max-width: 100%;
   white-space: normal;
 }
+
+.ozon-title-variants {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ozon-title-variants .select {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+.ozon-title-template {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.ozon-title-template-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ozon-title-template-preview {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ozon-title-template-preview p {
+  margin: 4px 0 0;
+}
+
+.ozon-title-template > .btn {
+  justify-self: start;
+}
