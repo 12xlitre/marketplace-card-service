@@ -7260,6 +7260,71 @@ tr:last-child td {
   gap: 14px;
 }
 
+.selected-cards-dialog {
+  width: min(660px, calc(100% - 36px));
+  margin: auto;
+  padding: 0;
+  color: var(--ink);
+}
+
+.selected-cards-dialog::backdrop {
+  background: rgba(31, 34, 43, .42);
+}
+
+.selected-cards-dialog .form-error {
+  overflow-wrap: anywhere;
+}
+
+.selected-cards-removal {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.selected-cards-removal legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 700;
+}
+
+.selected-cards-list {
+  max-height: 238px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.selected-cards-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.selected-cards-option + .selected-cards-option {
+  border-top: 1px solid var(--line);
+}
+
+.selected-cards-option:has(input:checked) {
+  background: var(--brand-soft);
+}
+
+.selected-cards-option input {
+  flex: none;
+  margin: 2px 0 0;
+}
+
+.selected-cards-option small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
 .connect-mode {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -10,6 +10,7 @@ import WorkCalendar, {CalendarTaskFocus} from "./WorkCalendar";
 import CardMetrics from "./CardMetrics";
 import ContentWorkflow, {ContentWorkflowSettings, LegacySemanticBatchButton} from "./ContentWorkflow";
 import OzonWorkflowReview from "./OzonWorkflowReview";
+import SelectedCardsEditor from "./SelectedCardsEditor";
 import "./ozonSemanticLayout.css";
 import { ozonWorkflowReviewStatus } from "./workflowPresentation";
 import { hasSemanticRelevance, reconcileSemanticRelevance, setSemanticRelevanceDecision, semanticJobSelectionState, sortSemanticReviewRows } from "./semanticRelevance";
@@ -9071,6 +9072,15 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
     return persistOzonWorkState(nextState, options);
   }
 
+  function applyOzonCardComposition(updatedPortal) {
+    onPortalUpdated?.(updatedPortal);
+    const availableKeys = new Set((updatedPortal.realCards || []).map(ozonCardStableKey));
+    setOzonWorkState((current) => ({
+      ...current,
+      selectedKeys: current.selectedKeys.filter((key) => availableKeys.has(key)),
+    }));
+  }
+
   function replaceOzonWorkPeriod(period) {
     if (!period?.id) return;
     const normalized = normalizeWorkPeriod(period);
@@ -9511,6 +9521,19 @@ function OzonSellerScreen({ portal, displayUsers, findUser, canManage = false, o
                   sourceConfigured={sourceConfigured}
                   cards={portal.realCards || []}
                   refreshButton={refreshCardsButton}
+                  compositionEditor={canManage && portal.canEditSelectedCards && !portal.isDemo ? (
+                    <SelectedCardsEditor
+                      key={portal.id}
+                      portal={portal}
+                      cards={portal.realCards}
+                      marketplace="Ozon"
+                      cardKey={ozonCardStableKey}
+                      disabled={refreshBusy}
+                      apiRequest={apiRequest}
+                      onPortalUpdated={applyOzonCardComposition}
+                      onNotice={onNotice}
+                    />
+                  ) : null}
                   configureSource={canManage ? () => openSellerSettings(settingsRef.current, "source") : null}
                   refreshStatus={<>
                     {sellerApiError ? <div className="form-error" role="alert">{sellerApiError}</div> : null}
@@ -10938,7 +10961,7 @@ function OzonReportsPanel({ portal, cards, onNotice, helpEnabled = false }) {
   );
 }
 
-function OzonCardsPanel({ cards, portalId, hasSellerApi = false, sourceConfigured = false, configureSource, refreshButton, refreshStatus, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, onNotice, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
+function OzonCardsPanel({ cards, portalId, hasSellerApi = false, sourceConfigured = false, configureSource, refreshButton, refreshStatus, compositionEditor, workState, workStatus = "idle", semanticDrafts = [], cardDrafts = [], draftStatus = "idle", onWorkStateChange, onOpenCard, onOpenTasks, onNotice, workPeriods = [], workPeriodsStatus = "idle", onLinkTaskGroup }) {
   const [query, setQuery] = useState("");
   const [bulkNumbers, setBulkNumbers] = useState("");
   const [issueFilter, setIssueFilter] = useState("all");
@@ -10953,14 +10976,18 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, sourceConfigure
   const tasks = Array.isArray(workState?.tasks) ? workState.tasks : [];
   const semanticDraftMap = ozonDraftMap(semanticDrafts);
   const contentDraftMap = ozonDraftMap(cardDrafts);
+  const cardActions = refreshButton || compositionEditor ? (
+    <div className="panel-actions">{refreshButton}{compositionEditor}</div>
+  ) : null;
   if (!visibleCards.length) {
     return (
       <section className="workspace-strip ozon-cards-workspace">
-        <div className="strip-head"><h2>Карточки Ozon</h2>{refreshButton}</div>
+        <div className="strip-head"><h2>Карточки Ozon</h2>{cardActions}</div>
         {refreshStatus}
         <div className="empty-state compact">
-          <strong>Карточки ещё не загружены</strong>
-          {sourceConfigured ? <span>{refreshButton ? "Обновите список, чтобы загрузить карточки." : "Обновление выполняет сотрудник с доступом к настройкам кабинета."}</span> :
+          <strong>{compositionEditor ? "В кабинете пока нет карточек" : "Карточки ещё не загружены"}</strong>
+          {compositionEditor ? <span>Добавьте товары из магазина через «Изменить состав».</span> :
+            sourceConfigured ? <span>{refreshButton ? "Обновите список, чтобы загрузить карточки." : "Обновление выполняет сотрудник с доступом к настройкам кабинета."}</span> :
             configureSource ? <button className="btn" type="button" onClick={configureSource}>Настроить источник</button> : <span>Источник данных настраивает ответственный за кабинет.</span>}
         </div>
       </section>
@@ -11145,7 +11172,7 @@ function OzonCardsPanel({ cards, portalId, hasSellerApi = false, sourceConfigure
           <h2>Карточки Ozon</h2>
           <p>Выберите товары для работы с семантикой и контентом.</p>
         </div>
-        {refreshButton}
+        {cardActions}
       </div>
       {refreshStatus}
 
@@ -12833,6 +12860,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
   const isManual = !isApi;
   const isMpstatsLoaded = portal.syncStatus === "mpstats-loaded";
   const canRefreshSource = portal.apiConnected || (isManual && Boolean(portal.storeUrl || portal.manualSource));
+  const canEditComposition = canManage && portal.canEditSelectedCards && !portal.isDemo;
   const scopeLabel = portal.scope === "selected" ? "выбранные карточки" : "полный магазин";
   const sourceRows = sourceFlowRows(portal, mpstatsIntegration);
   const team = getPortalTeam(portal);
@@ -13609,6 +13637,19 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
                       {isManual ? <button className={loadingButtonClass("btn", importRunning)} type="button" onClick={startFullImport} disabled={cardsLoading || importRunning} aria-busy={importRunning || undefined}>
                         <Download size={16} />{importRunning ? "Загружаем все карточки" : "Загрузить все карточки"}
                       </button> : null}
+                      {canEditComposition ? (
+                        <SelectedCardsEditor
+                          key={portal.id}
+                          portal={portal}
+                          cards={cards}
+                          marketplace="WB"
+                          cardKey={cardStableKey}
+                          disabled={cardsLoading || importRunning}
+                          apiRequest={apiRequest}
+                          onPortalUpdated={onPortalUpdated}
+                          onNotice={onNotice}
+                        />
+                      ) : null}
                     </div> : null}
                   </div>
                   {importJob ? (
@@ -13629,6 +13670,7 @@ function SellerScreen({ portal, cards, cardsLoading = false, mpstatsIntegration 
                   <CardsTable
                     cards={cards}
                     portal={portal}
+                    canEditComposition={canEditComposition}
                     emptyAction={!canRefreshSource && canManage ? () => openSellerSettings(settingsRef.current, "source") : null}
                     workflow={approvalWorkflow}
                     workPeriods={workPeriods}
@@ -14785,7 +14827,7 @@ function defaultWorkPackageForm() {
   return { workTypes: ["content"], title: "", comment: "", workPeriodLink: "", workPeriodLinks: [] };
 }
 
-function CardsTable({ cards, portal, emptyAction, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated, onNotice }) {
+function CardsTable({ cards, portal, canEditComposition, emptyAction, workflow = defaultApprovalWorkflow(), workPeriods = [], workPeriodsStatus = "idle", onOpenCard, onWorkflowChange, onWorkPeriodChange, onAutomaticTasksCreated, onNotice }) {
   const storageKey = `opticards-workset:${portal?.id || "portal"}`;
   const [query, setQuery] = useState("");
   const [bulkFilterText, setBulkFilterText] = useState("");
@@ -14862,8 +14904,9 @@ function CardsTable({ cards, portal, emptyAction, workflow = defaultApprovalWork
   if (!cards.length) {
     return (
       <div className="empty-state compact">
-        <strong>Карточки ещё не загружены</strong>
-        {emptyAction ? <button className="btn" type="button" onClick={emptyAction}>Настроить источник</button> : null}
+        <strong>{canEditComposition ? "В кабинете пока нет карточек" : "Карточки ещё не загружены"}</strong>
+        {canEditComposition ? <span>Добавьте товары из магазина через «Изменить состав».</span> :
+          emptyAction ? <button className="btn" type="button" onClick={emptyAction}>Настроить источник</button> : null}
       </div>
     );
   }

@@ -63,6 +63,8 @@ npm run create-user -- dmitriy.admin "Сафиуллин Дмитрий" "Адм
 - backend проверяет ключ read-only запросом WB, создает портал и сохраняет токен зашифрованно в SQLite;
 - в браузере и `localStorage` ключ не хранится.
 
+В подключённом через API кабинете Ozon или WB с охватом «Выбранные карточки» откройте «Карточки» → «Изменить состав». Вставьте идентификаторы новых товаров и отметьте карточки, которые нужно убрать. Изменения сохраняются вместе после проверки новых позиций в магазине. Убранные карточки исчезают из списка OptiCards, их задачи, черновики и результаты сохраняются.
+
 Админский fallback для серверной проверки:
 
 ```bash
@@ -85,6 +87,7 @@ POST /api/portals/<portal_id>/team
 POST /api/portals/<portal_id>/client-name
 POST /api/portals/<portal_id>/client-contact
 POST /api/portals/<portal_id>/manual-source
+POST /api/portals/<portal_id>/selected-cards
 POST /api/portals/<portal_id>/ozon-mpstats-probe
 POST /api/portals/<portal_id>/ozon-mpstats-cards
 POST /api/portals/<portal_id>/ozon-seller-cards

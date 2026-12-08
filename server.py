@@ -717,6 +717,8 @@ def init_db():
       db.execute("ALTER TABLE portals ADD COLUMN client_name TEXT NOT NULL DEFAULT ''")
     if "selected_ids_json" not in portal_columns:
       db.execute("ALTER TABLE portals ADD COLUMN selected_ids_json TEXT NOT NULL DEFAULT '[]'")
+    if "selected_cards_revision" not in portal_columns:
+      db.execute("ALTER TABLE portals ADD COLUMN selected_cards_revision INTEGER NOT NULL DEFAULT 0")
     integration_columns = {row["name"] for row in db.execute("PRAGMA table_info(portal_integrations)").fetchall()}
     if "external_key" not in integration_columns:
       db.execute("ALTER TABLE portal_integrations ADD COLUMN external_key TEXT NOT NULL DEFAULT ''")
@@ -1619,12 +1621,14 @@ def wb_portal_selected_ids(row):
   if not row or row['scope'] != 'selected' or audit_normalized(row['marketplace']) not in {'wb', 'wildberries'}:
     return None
   explicit = json.loads(row['selected_ids_json'] or '[]') if 'selected_ids_json' in row.keys() else []
+  if 'selected_cards_revision' in row.keys() and row['selected_cards_revision'] and not explicit:
+    return []
   # Legacy selected cabinets keep their saved composition until an explicit selection is supplied.
   return clean_wb_selected_ids(explicit or [card.get('nmID') for card in wb_snapshot_cards_from_row(row)])
 
 
 def scope_wb_snapshot(snapshot, selected_ids, *, allow_partial=False):
-  wanted = clean_wb_selected_ids(selected_ids)
+  wanted = clean_wb_selected_ids(selected_ids) if selected_ids else []
   by_id = {str(card.get('nmID')): card for card in snapshot.get('cards', [])}
   missing = [nm for nm in wanted if nm not in by_id]
   if missing and (not allow_partial or len(missing) == len(wanted)):
@@ -1636,11 +1640,16 @@ def scope_wb_snapshot(snapshot, selected_ids, *, allow_partial=False):
           'workCount': problems, 'problemCount': problems, 'sampleLimit': len(cards)}}
 
 
-def fetch_wb_cards_for_portal(token, portal_id, max_cards=100):
+def fetch_wb_cards_for_portal(token, portal_id, max_cards=100, *, verify_empty_token=False):
   row = get_portal_row(portal_id) if str(portal_id).isdigit() else None
   selected = wb_portal_selected_ids(row)
   if selected:
     return scope_wb_snapshot(fetch_wb_cards(token, max_cards=WB_MAX_CARDS_PER_SYNC, selected_nm_ids=selected), selected)
+  if selected == []:
+    snapshot = fetch_wb_cards(token, max_cards=1) if verify_empty_token else {
+      'tokenMeta': wb_token_meta(token), 'stats': {'loadedAt': row['last_sync_at']},
+    }
+    return scope_wb_snapshot(snapshot, [])
   return fetch_wb_cards(token, max_cards=max_cards)
 
 
@@ -1762,9 +1771,12 @@ def save_integration_token(portal_id, provider, token):
   nonce, ciphertext = encrypt_secret(token, aad)
   token_meta = wb_token_meta(token) if provider == WB_PROVIDER else {}
   with connect_db() as db:
-    portal = db.execute("SELECT id FROM portals WHERE id = ?", (portal_id,)).fetchone()
+    db.execute("BEGIN IMMEDIATE")
+    portal = db.execute("SELECT id, selected_cards_revision FROM portals WHERE id = ?", (portal_id,)).fetchone()
     if not portal:
       raise ValueError(f"Portal {portal_id} not found.")
+    if provider == WB_PROVIDER and portal['selected_cards_revision']:
+      raise SelectedCardsError('selected_cards_changed', 409)
     db.execute(
       """
       INSERT INTO portal_integrations (
@@ -1832,6 +1844,7 @@ def list_portals(user=None, include_cards=True):
         portals.marketplace,
         portals.scope,
         portals.selected_ids_json,
+        portals.selected_cards_revision,
         portals.status,
         portals.is_active,
         portals.api_connected,
@@ -2032,6 +2045,9 @@ def public_portal_from_row(row, task_summary=None, include_cards=True):
     "marketplace": row["marketplace"],
     "mode": mode,
     "scope": row["scope"],
+    "canEditSelectedCards": bool(row["is_active"] and row["scope"] == "selected" and (
+      ozon_connected or (api_connected and has_wb_integration and audit_normalized(row["marketplace"]) in {"wb", "wildberries"})
+    )),
     "selectedNmIds": json.loads(row['selected_ids_json'] or '[]') if row["marketplace"] != "Ozon" and 'selected_ids_json' in row.keys() else [],
     "status": status,
     "isActive": bool(row["is_active"]),
@@ -2103,6 +2119,7 @@ def get_portal_row(portal_id, user=None, scope_only=False):
         portals.marketplace,
         portals.scope,
         portals.selected_ids_json,
+        portals.selected_cards_revision,
         portals.status,
         portals.is_active,
         portals.api_connected,
@@ -2287,9 +2304,10 @@ def update_portal_manual_source(portal_id, store_url, manual_source, actor=None)
   marketplace = ""
   previous_fields = []
   with connect_db() as db:
+    db.execute("BEGIN IMMEDIATE")
     portal = db.execute(
       """
-      SELECT id, name, marketplace, api_connected, store_url, manual_source, selected_ids_json
+      SELECT id, name, marketplace, api_connected, store_url, manual_source, selected_ids_json, selected_cards_revision
       FROM portals
       WHERE id = ?
       """,
@@ -2302,7 +2320,8 @@ def update_portal_manual_source(portal_id, store_url, manual_source, actor=None)
     portal_name = portal["name"] or ""
     marketplace = portal["marketplace"] or ""
     selected_ids = portal["selected_ids_json"]
-    if marketplace == 'Ozon' and selected_ids not in ('', '[]') and clean_manual_source != portal['manual_source']:
+    if (marketplace == 'Ozon' and not portal['selected_cards_revision'] and selected_ids not in ('', '[]')
+        and clean_manual_source != portal['manual_source']):
       try:
         edited_selection = set(ozon_selected_identifiers(clean_manual_source))
       except ValueError:
@@ -2426,24 +2445,38 @@ def delete_portal(portal_id, actor=None):
   return portal_details
 
 
-def update_portal_sync_stats(portal_id, snapshot):
+def update_portal_sync_stats(portal_id, snapshot, *, token=None):
   try:
     numeric_portal_id = int(portal_id)
   except (TypeError, ValueError):
-    return
+    return snapshot
   with connect_db() as db:
-    selected_row = db.execute("SELECT selected_ids_json FROM portals WHERE id=? AND scope='selected' AND marketplace IN ('Wildberries','WB')", (numeric_portal_id,)).fetchone()
-  if selected_row and json.loads(selected_row['selected_ids_json'] or '[]'):
-    snapshot = scope_wb_snapshot(snapshot, json.loads(selected_row['selected_ids_json']))
+    db.execute("BEGIN IMMEDIATE")
+    if token:
+      integration = db.execute("SELECT token_digest FROM portal_integrations WHERE portal_id=? AND provider=?",
+                               (numeric_portal_id, WB_PROVIDER)).fetchone()
+      if not integration or integration['token_digest'] != secret_digest(token):
+        raise SelectedCardsError('selected_cards_changed', 409)
+    return write_wb_sync_snapshot(db, numeric_portal_id, snapshot)
+
+
+def write_wb_sync_snapshot(db, portal_id, snapshot):
+  portal = db.execute("SELECT name, marketplace, scope, selected_ids_json, selected_cards_revision FROM portals WHERE id=?", (portal_id,)).fetchone()
+  if not portal:
+    return snapshot
+  if audit_normalized(portal['marketplace']) not in {'wb', 'wildberries'}:
+    raise ValueError('wb_portal_required')
+  if portal['scope'] == 'selected':
+    selected = json.loads(portal['selected_ids_json'] or '[]')
+    if selected or portal['selected_cards_revision']:
+      snapshot = scope_wb_snapshot(snapshot, selected)
   stats = snapshot.get("stats") or {}
   token_meta = snapshot.get("tokenMeta") or {}
   external_key = wb_snapshot_external_key(snapshot)
   next_name = wb_clean_portal_name(stats.get("portalName", ""))
-  with connect_db() as db:
-    portal = db.execute("SELECT name FROM portals WHERE id = ?", (numeric_portal_id,)).fetchone()
-    current_name = portal["name"] if portal else ""
-    stored_name = next_name if should_replace_portal_name(current_name, next_name) else current_name
-    db.execute(
+  current_name = portal["name"]
+  stored_name = next_name if should_replace_portal_name(current_name, next_name) else current_name
+  db.execute(
       """
       UPDATE portals
       SET
@@ -2465,10 +2498,10 @@ def update_portal_sync_stats(portal_id, snapshot):
         stats.get("problemCount", 0),
         wb_snapshot_cards_json(snapshot),
         stats.get("loadedAt"),
-        numeric_portal_id,
+        portal_id,
       ),
-    )
-    db.execute(
+  )
+  db.execute(
       """
       UPDATE portal_integrations
       SET
@@ -2482,10 +2515,11 @@ def update_portal_sync_stats(portal_id, snapshot):
         external_key,
         token_meta.get("issuedAt", ""),
         token_meta.get("expiresAt", ""),
-        numeric_portal_id,
+        portal_id,
         WB_PROVIDER,
       ),
-    )
+  )
+  return snapshot
 
 
 def update_portal_manual_snapshot(portal_id, snapshot, status="MPStats витрина"):
@@ -2499,7 +2533,7 @@ def update_portal_manual_snapshot(portal_id, snapshot, status="MPStats витр�
     portal = db.execute("SELECT name FROM portals WHERE id = ?", (numeric_portal_id,)).fetchone()
     current_name = portal["name"] if portal else ""
     stored_name = next_name if should_replace_portal_name(current_name, next_name) else current_name
-    db.execute(
+    updated = db.execute(
       """
       UPDATE portals
       SET
@@ -2512,7 +2546,7 @@ def update_portal_manual_snapshot(portal_id, snapshot, status="MPStats витр�
         cards_snapshot_json = ?,
         last_sync_at = ?,
         updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
+      WHERE id = ? AND selected_cards_revision = 0
       """,
       (
         stored_name,
@@ -2525,6 +2559,8 @@ def update_portal_manual_snapshot(portal_id, snapshot, status="MPStats витр�
         numeric_portal_id,
       ),
     )
+    if not updated.rowcount:
+      raise SelectedCardsError('selected_cards_changed', 409)
 
 
 def build_saved_manual_portal_snapshot(row, bootstrap=None, limit=MPSTATS_STORE_BOOTSTRAP_MAX_CARDS):
@@ -2577,17 +2613,24 @@ def build_saved_manual_portal_snapshot(row, bootstrap=None, limit=MPSTATS_STORE_
 
 def replace_wb_token_for_portal(portal_id, token, snapshot):
   numeric_portal_id = int(portal_id)
-  selected = wb_portal_selected_ids(get_portal_row(numeric_portal_id))
-  if selected:
-    snapshot = scope_wb_snapshot(snapshot, selected)
   token_meta = snapshot.get("tokenMeta") or wb_token_meta(token)
-  external_key = wb_snapshot_external_key(snapshot)
   aad = integration_aad(numeric_portal_id, WB_PROVIDER)
   nonce, ciphertext = encrypt_secret(token, aad)
   with connect_db() as db:
-    portal = db.execute("SELECT id FROM portals WHERE id = ?", (numeric_portal_id,)).fetchone()
+    db.execute("BEGIN IMMEDIATE")
+    portal = db.execute("SELECT * FROM portals WHERE id = ?", (numeric_portal_id,)).fetchone()
     if not portal:
       raise ValueError("portal_not_found")
+    if audit_normalized(portal['marketplace']) not in {'wb', 'wildberries'}:
+      raise ValueError('wb_portal_required')
+    if wb_portal_selected_ids(portal) == []:
+      # There are no current cards to prove that WB returned the same seller's catalog.
+      previous = db.execute("SELECT token_nonce, token_ciphertext, token_digest FROM portal_integrations WHERE portal_id=? AND provider=?",
+                            (numeric_portal_id, WB_PROVIDER)).fetchone()
+      if not previous or (previous['token_digest'] != secret_digest(token) and not wb_tokens_same_seller(previous, token, aad)):
+        raise ValueError('wb_account_mismatch')
+    snapshot = write_wb_sync_snapshot(db, numeric_portal_id, snapshot)
+    external_key = wb_snapshot_external_key(snapshot)
     db.execute(
       """
       INSERT INTO portal_integrations (
@@ -2600,7 +2643,7 @@ def replace_wb_token_for_portal(portal_id, token, snapshot):
         token_nonce = excluded.token_nonce,
         token_ciphertext = excluded.token_ciphertext,
         token_digest = excluded.token_digest,
-        external_key = excluded.external_key,
+        external_key = COALESCE(NULLIF(excluded.external_key, ''), portal_integrations.external_key),
         token_issued_at = excluded.token_issued_at,
         token_expires_at = excluded.token_expires_at,
         last_checked_at = CURRENT_TIMESTAMP,
@@ -2617,8 +2660,16 @@ def replace_wb_token_for_portal(portal_id, token, snapshot):
         token_meta.get("expiresAt", ""),
       ),
     )
-  update_portal_sync_stats(numeric_portal_id, snapshot)
   return get_portal_row(numeric_portal_id)
+
+
+def wb_tokens_same_seller(previous, token, aad):
+  try:
+    previous_token = decrypt_secret(previous['token_nonce'], previous['token_ciphertext'], aad)
+  except InvalidTag:
+    raise RuntimeError('secret_storage_unavailable') from None
+  sid = decode_jwt_payload(previous_token).get('sid')
+  return bool(sid and sid == decode_jwt_payload(token).get('sid'))
 
 
 def refresh_manual_portal_from_mpstats(portal_id, user):
@@ -4248,9 +4299,14 @@ def ozon_seller_snapshot_card(info, attributes, definitions, listed):
   }
 
 
-def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context=None, *, allow_partial=False, selected_products=None):
+def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context=None, *, allow_partial=False,
+                            selected_products=None, selected_identifiers=None):
   deadline = time.monotonic() + OZON_SYNC_SECONDS
-  selected = (selected_products or ozon_selected_identifiers(manual_source)) if scope == "selected" else None
+  selected = selected_products if selected_products is not None else selected_identifiers
+  if selected is None and scope == "selected":
+    selected = ozon_selected_identifiers(manual_source)
+  if selected == []:
+    return {"cards": [], "productCount": 0, "loadedAt": utc_now().isoformat(), "selection": None}
   def call(path, payload):
     return ozon_request_json(credentials["clientId"], credentials["apiKey"], path, payload, deadline=deadline, context=context)
   listed, cursor, cursors = {}, "", set()
@@ -4302,7 +4358,7 @@ def fetch_ozon_seller_cards(credentials, scope="full", manual_source="", context
     by_identifier = {}
     for key in ids:
       item = info_by_id[key]
-      identifiers = [key] if selected_products else [
+      identifiers = [key] if selected_products is not None else [
         key, str(item.get("offer_id") or listed[key].get("offer_id") or ""),
         *ozon_seller_product_skus(item, listed[key]),
       ]
@@ -4387,6 +4443,12 @@ def refresh_ozon_seller_cards(portal_id, user):
   previous = ozon_connection_row(numeric_id)
   if not previous:
     raise ValueError("ozon_connection_required")
+  row = get_portal_row(numeric_id, user)
+  selected = json.loads(row["selected_ids_json"] or "[]")
+  selected_products = selected if row["scope"] == "selected" and (selected or row["selected_cards_revision"]) else None
+  if selected_products == []:
+    return {"portal": public_portal_from_row(row), "saved": {"added": 0, "updated": 0, "total": row["card_count"],
+                                                            "loadedAt": row["last_sync_at"]}, "productCount": 0}
   try:
     credentials = ozon_credentials_from_payload(json.loads(decrypt_secret(previous["token_nonce"], previous["token_ciphertext"], integration_aad(numeric_id, "ozon"))))
   except (InvalidTag, ValueError, KeyError, TypeError):
@@ -4398,16 +4460,16 @@ def refresh_ozon_seller_cards(portal_id, user):
     OZON_CONNECTION_INFLIGHT.add(numeric_id)
     OZON_CONNECTION_NEXT_CHECK[limiter_key] = time.monotonic() + 10
   try:
-    row = get_portal_row(numeric_id, user)
     snapshot = fetch_ozon_seller_cards(credentials, row["scope"], row["manual_source"],
                                       context={"user": user, "portalId": numeric_id},
-                                      selected_products=json.loads(row["selected_ids_json"] or "[]"))
+                                      selected_products=selected_products)
     ensure_ozon_portal_access(numeric_id, user, edit=True)
     with connect_db() as db:
       db.execute("BEGIN IMMEDIATE")
       current = db.execute("SELECT token_digest FROM portal_integrations WHERE portal_id = ? AND provider = 'ozon'", (numeric_id,)).fetchone()
-      source = db.execute("SELECT scope, manual_source, selected_ids_json FROM portals WHERE id = ?", (numeric_id,)).fetchone()
-      if not current or not source or current["token_digest"] != previous["token_digest"] or tuple(source) != (row["scope"], row["manual_source"], row["selected_ids_json"]):
+      fields = ("scope", "manual_source", "selected_ids_json", "selected_cards_revision", "is_active")
+      source = db.execute(f"SELECT {', '.join(fields)} FROM portals WHERE id = ?", (numeric_id,)).fetchone()
+      if not current or not source or current["token_digest"] != previous["token_digest"] or tuple(source) != tuple(row[key] for key in fields):
         raise ValueError("ozon_connection_changed")
       saved = save_ozon_seller_snapshot(db, numeric_id, snapshot)
       db.execute("UPDATE portal_integrations SET status = 'verified', last_checked_at = CURRENT_TIMESTAMP WHERE portal_id = ? AND provider = 'ozon'", (numeric_id,))
@@ -4419,6 +4481,199 @@ def refresh_ozon_seller_cards(portal_id, user):
   finally:
     with OZON_CONNECTION_LOCK:
       OZON_CONNECTION_INFLIGHT.discard(numeric_id)
+
+
+class SelectedCardsError(ValueError):
+  def __init__(self, code, status=400, **details):
+    super().__init__(code)
+    self.status = status
+    self.details = details
+
+
+SELECTED_CARD_IMPORT_LOCK = threading.Lock()
+SELECTED_CARD_IMPORTS_INFLIGHT = set()
+
+
+def selected_portal_card_key(card, ozon):
+  raw = card.get('rawFields') if isinstance(card.get('rawFields'), dict) else {}
+  if ozon:
+    return draft_card_key(card.get('cardKey') or card.get('sku') or card.get('id') or raw.get('sku') or raw.get('id')
+                          or raw.get('productId') or card.get('offerId') or card.get('vendorCode') or raw.get('offerId')
+                          or raw.get('offer_id') or raw.get('vendorCode') or card_key_from_snapshot_card(card))
+  return card_key_from_snapshot_card(card) or draft_card_key(card.get('cardKey') or raw.get('cardKey'))
+
+
+def selected_portal_product_id(card, ozon):
+  raw = card.get('rawFields') if isinstance(card.get('rawFields'), dict) else {}
+  if not ozon:
+    return draft_card_key(card.get('nmID') or card.get('nmId') or card.get('nm_id')
+                          or raw.get('nmID') or raw.get('nmId') or raw.get('nm_id'))
+  product_id = draft_card_key(card.get('productId') or raw.get('productId') or raw.get('product_id'))
+  return product_id if re.fullmatch(r'[1-9][0-9]{0,19}', product_id) else ''
+
+
+def load_selected_portal_additions(portal_id, provider, integration, identifiers, user):
+  lock = OZON_CONNECTION_LOCK if provider == 'ozon' else SELECTED_CARD_IMPORT_LOCK
+  inflight = OZON_CONNECTION_INFLIGHT if provider == 'ozon' else SELECTED_CARD_IMPORTS_INFLIGHT
+  with lock:
+    if portal_id in inflight:
+      raise SelectedCardsError('selected_cards_changed', 409)
+    inflight.add(portal_id)
+  try:
+    try:
+      token = decrypt_secret(integration['token_nonce'], integration['token_ciphertext'], integration_aad(portal_id, provider))
+      if provider == 'ozon':
+        credentials = ozon_credentials_from_payload(json.loads(token))
+    except (InvalidTag, ValueError, KeyError, TypeError):
+      raise RuntimeError('secret_storage_unavailable') from None
+    if provider == 'ozon':
+      return fetch_ozon_seller_cards(credentials, 'selected', selected_identifiers=identifiers,
+                                    context={'user': user, 'portalId': portal_id})
+    return scope_wb_snapshot(fetch_wb_cards(token, max_cards=WB_MAX_CARDS_PER_SYNC, selected_nm_ids=identifiers), identifiers)
+  except WbSelectionError as exc:
+    raise SelectedCardsError('selected_cards_not_found', 409, missingIds=exc.missing_nm_ids, ambiguousIds=[]) from exc
+  except OzonSellerError as exc:
+    if exc.code != 'ozon_selected_cards_not_found':
+      raise
+    selection = exc.selection or {}
+    raise SelectedCardsError('selected_cards_not_found', 409, missingIds=selection.get('missingIds', []),
+                             ambiguousIds=selection.get('ambiguousIds', [])) from exc
+  finally:
+    with lock:
+      inflight.discard(portal_id)
+
+
+def update_portal_selected_cards(portal_id, payload, user):
+  try:
+    portal_id = int(portal_id)
+  except (TypeError, ValueError):
+    raise SelectedCardsError('invalid_portal_id') from None
+  if not user_can_edit_portal(user, portal_id):
+    raise PermissionError('forbidden')
+  row = get_portal_row(portal_id, user)
+  if not row or not row['is_active']:
+    raise PermissionError('forbidden')
+  marketplace = audit_normalized(row['marketplace'])
+  ozon = marketplace == 'ozon'
+  provider = 'ozon' if ozon else WB_PROVIDER
+  with connect_db() as db:
+    integration = db.execute('SELECT token_nonce, token_ciphertext, token_digest FROM portal_integrations WHERE portal_id=? AND provider=?',
+                             (portal_id, provider)).fetchone()
+  if marketplace not in {'ozon', 'wb', 'wildberries'} or row['scope'] != 'selected' or not integration or (not ozon and not row['api_connected']):
+    raise SelectedCardsError('selected_cards_unavailable', 409)
+
+  limit = OZON_MAX_SYNC_CARDS if ozon else WB_MAX_CARDS_PER_SYNC
+  if not isinstance(payload, dict):
+    raise SelectedCardsError('selected_cards_invalid')
+  add_ids = payload.get('addIds', '')
+  remove_keys = payload.get('removeKeys', [])
+  if not isinstance(add_ids, str) or not isinstance(remove_keys, list) or len(add_ids) > 256_000 or len(remove_keys) > limit:
+    raise SelectedCardsError('selected_cards_invalid')
+  if any(not isinstance(key, str) or not key.strip() or len(key) > 120 for key in remove_keys):
+    raise SelectedCardsError('selected_cards_invalid')
+  remove_keys = set(key.strip() for key in remove_keys)
+  identifiers = list(dict.fromkeys(filter(None, re.split(r'[,;\s]+', add_ids.strip()))))
+  if not identifiers and not remove_keys:
+    raise SelectedCardsError('selected_cards_invalid')
+  if len(identifiers) > limit:
+    raise SelectedCardsError('selected_cards_limit')
+  if ozon and any(len(identifier) > 120 or any(ord(char) < 32 or ord(char) == 127 for char in identifier) for identifier in identifiers):
+    raise SelectedCardsError('selected_cards_invalid')
+  if identifiers and not ozon:
+    try:
+      identifiers = clean_wb_selected_ids(identifiers)
+    except WbSelectionError as exc:
+      raise SelectedCardsError('selected_cards_invalid') from exc
+
+  cards = wb_snapshot_cards_from_row(row)
+  by_key = {}
+  for card in cards:
+    if not isinstance(card, dict):
+      raise SelectedCardsError('selected_cards_changed', 409)
+    key = selected_portal_card_key(card, ozon)
+    if not key or key in by_key:
+      raise SelectedCardsError('selected_cards_changed', 409)
+    by_key[key] = card
+  unknown_keys = remove_keys - by_key.keys()
+  if unknown_keys:
+    raise SelectedCardsError('selected_cards_unknown_keys', 409, unknownKeys=sorted(unknown_keys))
+
+  merged = {key: card for key, card in by_key.items() if key not in remove_keys}
+  selected_ids = dict.fromkeys(str(product) for product in json.loads(row['selected_ids_json'] or '[]'))
+  products = {}
+  legacy_cards = {}
+  for key, card in by_key.items():
+    product = selected_portal_product_id(card, ozon)
+    if product and (not ozon or card.get('source') == 'ozon-seller-api' or product in selected_ids):
+      if product in products:
+        raise SelectedCardsError('selected_cards_changed', 409)
+      products[product] = key
+      if key in remove_keys:
+        selected_ids.pop(product, None)
+      else:
+        selected_ids[product] = None
+    elif ozon:
+      for identity in ozon_card_identity_tokens(card):
+        legacy_cards.setdefault(identity, set()).add(key)
+
+  added = 0
+  resolved_legacy_card = False
+  if identifiers:
+    snapshot = load_selected_portal_additions(portal_id, provider, integration, identifiers, user)
+    for card in snapshot['cards']:
+      product = selected_portal_product_id(card, ozon)
+      key = selected_portal_card_key(card, ozon)
+      matches = {products[product]} if product in products else set()
+      if ozon and not matches:
+        matches = set().union(*(legacy_cards.get(identity, ()) for identity in ozon_card_identity_tokens(card)))
+      if not product or not key or len(matches) > 1 or (key in by_key and key not in matches):
+        raise SelectedCardsError('selected_cards_conflict', 409)
+      if matches:
+        existing_key = matches.pop()
+        if existing_key in remove_keys:
+          raise SelectedCardsError('selected_cards_conflict', 409)
+        if products.get(product) != existing_key:
+          previous = merged[existing_key]
+          merged[existing_key] = {**previous, **card, 'id': previous.get('id') or card['id'], 'cardKey': existing_key}
+          products[product] = existing_key
+          resolved_legacy_card = True
+      else:
+        if key in merged:
+          raise SelectedCardsError('selected_cards_conflict', 409)
+        merged[key] = card
+        products[product] = key
+        added += 1
+      selected_ids[product] = None
+
+  if max(len(merged), len(selected_ids)) > limit:
+    raise SelectedCardsError('selected_cards_limit')
+  serialized = json.dumps(list(merged.values()), ensure_ascii=False, separators=(',', ':'))
+  if ozon and len(serialized.encode()) > 32 * 1024 * 1024:
+    raise OzonSellerError('ozon_response_too_large')
+  problems = sum(1 for card in merged.values() if int(card.get('issueCount') or 0) > 0)
+  changed = bool(added or remove_keys or resolved_legacy_card)
+  with connect_db() as db:
+    db.execute('BEGIN IMMEDIATE')
+    if not user_can_edit_portal(user, portal_id):
+      raise PermissionError('forbidden')
+    fields = ('scope', 'marketplace', 'is_active', 'api_connected', 'manual_source', 'selected_ids_json',
+              'selected_cards_revision', 'cards_snapshot_json')
+    current = db.execute(f"SELECT {', '.join(fields)} FROM portals WHERE id=?", (portal_id,)).fetchone()
+    credentials = db.execute('SELECT token_digest FROM portal_integrations WHERE portal_id=? AND provider=?',
+                             (portal_id, provider)).fetchone()
+    if not current or tuple(current) != tuple(row[key] for key in fields) or not credentials or credentials['token_digest'] != integration['token_digest']:
+      raise SelectedCardsError('selected_cards_changed', 409)
+    if changed:
+      db.execute('''UPDATE portals SET cards_snapshot_json=?, selected_ids_json=?,
+                    selected_cards_revision=selected_cards_revision+1, card_count=?, problem_count=?,
+                    work_count=CASE WHEN ? THEN work_count ELSE ? END, updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+                 (serialized, json.dumps(list(selected_ids)), len(merged), problems, ozon, problems, portal_id))
+
+  removed = len(remove_keys)
+  if changed:
+    record_admin_event(user, 'portal_selected_cards_updated', 'portal', portal_id, portal_id=portal_id,
+                       details={'marketplace': row['marketplace'], 'added': added, 'removed': removed})
+  return {'portal': public_portal_from_row(get_portal_row(portal_id, user)), 'added': added, 'removed': removed}
 
 
 def normalize_ozon_task(raw_task):
@@ -16903,6 +17158,8 @@ def save_ozon_mpstats_cards(portal_id, user, cards):
     raise ValueError("ozon_portal_required")
   if not user_can_edit_portal(user, portal_id):
     raise PermissionError("forbidden")
+  if row['selected_cards_revision']:
+    raise SelectedCardsError('selected_cards_changed', 409)
   if not isinstance(cards, list) or not cards:
     raise ValueError("ozon_cards_missing")
 
@@ -29084,8 +29341,15 @@ class OpticardsHandler(BaseHTTPRequestHandler):
         return
       try:
         snapshot = fetch_wb_cards_for_portal(token, portal_id, max_cards=limit)
+        snapshot = update_portal_sync_stats(portal_id, snapshot, token=token if token_source == 'encrypted' else None)
+      except SelectedCardsError as exc:
+        self.send_json(exc.status, {'error': str(exc), **exc.details})
+        return
       except WbSelectionError as exc:
         self.send_json(HTTPStatus.BAD_REQUEST, {'error': str(exc), 'missingNmIds': exc.missing_nm_ids})
+        return
+      except ValueError as exc:
+        self.send_json(HTTPStatus.BAD_REQUEST, {'error': str(exc)})
         return
       except WbApiError as exc:
         status = exc.status if isinstance(exc.status, int) else HTTPStatus.BAD_GATEWAY
@@ -29101,7 +29365,6 @@ class OpticardsHandler(BaseHTTPRequestHandler):
           },
         )
         return
-      update_portal_sync_stats(portal_id, snapshot)
       snapshot["portalId"] = portal_id
       snapshot["tokenSource"] = token_source
       self.send_json(HTTPStatus.OK, snapshot)
@@ -29278,6 +29541,10 @@ class OpticardsHandler(BaseHTTPRequestHandler):
       if not user_can_edit_portal(user, portal_id):
         self.send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
         return
+      portal = get_portal_row(portal_id, user, scope_only=True)
+      if not portal or audit_normalized(portal['marketplace']) not in {'wb', 'wildberries'}:
+        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "wb_portal_required"})
+        return
       payload = self.read_json() or {}
       api_key = str(payload.get("apiKey", "")).strip()
       if len(api_key) < 20:
@@ -29288,7 +29555,7 @@ class OpticardsHandler(BaseHTTPRequestHandler):
         self.send_json(HTTPStatus.CONFLICT, portal_conflict_payload(existing_portal, user))
         return
       try:
-        snapshot = fetch_wb_cards_for_portal(api_key, portal_id, max_cards=100)
+        snapshot = fetch_wb_cards_for_portal(api_key, portal_id, max_cards=100, verify_empty_token=True)
         existing_portal = find_portal_by_integration_external_key(
           WB_PROVIDER,
           wb_snapshot_external_key(snapshot),
@@ -29316,7 +29583,7 @@ class OpticardsHandler(BaseHTTPRequestHandler):
         return
       except ValueError as exc:
         error_text = str(exc) or "invalid_portal_id"
-        status = HTTPStatus.NOT_FOUND if error_text == "portal_not_found" else HTTPStatus.BAD_REQUEST
+        status = {"portal_not_found": HTTPStatus.NOT_FOUND, "wb_account_mismatch": HTTPStatus.CONFLICT}.get(error_text, HTTPStatus.BAD_REQUEST)
         self.send_json(status, {"error": error_text})
         return
       record_admin_event(user, "wb_token_replaced", "portal", portal_id, portal_id=portal_id, details={
@@ -29496,6 +29763,35 @@ class OpticardsHandler(BaseHTTPRequestHandler):
       portal_payload = public_portal_from_row(row)
       portal_payload["manualBootstrap"] = bootstrap
       self.send_json(HTTPStatus.CREATED, {"portal": portal_payload})
+      return
+
+    if path.startswith("/api/portals/") and path.endswith("/selected-cards"):
+      user = self.require_user()
+      if not user:
+        return
+      portal_id = path[len("/api/portals/"):-len("/selected-cards")].strip('/')
+      try:
+        result = update_portal_selected_cards(portal_id, self.read_json(max_bytes=512 * 1024), user)
+      except UnicodeDecodeError:
+        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "selected_cards_invalid"})
+        return
+      except PermissionError:
+        self.send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+        return
+      except SelectedCardsError as exc:
+        self.send_json(exc.status, {"error": str(exc), **exc.details})
+        return
+      except OzonSellerError as exc:
+        self.send_json(exc.status, {"error": exc.code})
+        return
+      except WbApiError as exc:
+        status = exc.status if isinstance(exc.status, int) and 400 <= exc.status < 600 else HTTPStatus.BAD_GATEWAY
+        self.send_json(status, {"error": "wb_api_error", "retryable": exc.retryable})
+        return
+      except RuntimeError:
+        self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "secret_storage_unavailable"})
+        return
+      self.send_json(HTTPStatus.OK, result)
       return
 
     if path.startswith("/api/portals/") and path.endswith("/manual-source"):
@@ -30566,6 +30862,9 @@ class OpticardsHandler(BaseHTTPRequestHandler):
       except PermissionError:
         self.send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
         return
+      except SelectedCardsError as exc:
+        self.send_json(exc.status, {"error": str(exc), **exc.details})
+        return
       except ValueError as exc:
         error_text = str(exc) or "invalid_ozon_cards"
         status = HTTPStatus.NOT_FOUND if error_text == "portal_not_found" else HTTPStatus.BAD_REQUEST
@@ -31034,7 +31333,15 @@ def main():
       token = getpass.getpass("WB API token: ")
     if len(token) < 20:
       raise SystemExit("WB API token looks too short.")
-    save_integration_token(args.portal_id, "wb", token)
+    portal = get_portal_row(args.portal_id)
+    try:
+      if portal and portal['selected_cards_revision']:
+        snapshot = fetch_wb_cards_for_portal(token, args.portal_id, verify_empty_token=True)
+        replace_wb_token_for_portal(args.portal_id, token, snapshot)
+      else:
+        save_integration_token(args.portal_id, "wb", token)
+    except (WbApiError, ValueError) as exc:
+      raise SystemExit(str(exc)) from exc
     print(f"WB token stored for portal {args.portal_id}.")
   elif args.command == "wb-sync":
     token, token_source = get_wb_token_for_portal(args.portal_id)
